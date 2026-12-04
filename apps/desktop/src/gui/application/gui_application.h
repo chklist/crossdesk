@@ -128,7 +128,7 @@ private:
   void SyncIncomingControllers();
   void SyncTrustedDevices();
   void SyncFileTransferNotifications();
-  void SyncClipboardFileNotification();
+  void SyncClipboardNotification();
   void OpenFileManager(const std::string& remote);
   std::string SessionDisplayName(const std::string& remote);
   void CancelFileTransfer(uint32_t file_id);

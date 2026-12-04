@@ -60,8 +60,10 @@ void GuiRuntime::UnmuteRemoteAudio(const std::shared_ptr<RemoteSession>& props) 
 
 void GuiRuntime::HandleServerControllerDisconnected(
     const std::string& remote_id, const char* reason) {
-  if (auto events = ControllerEvents(remote_id))
+  if (auto events = ControllerEvents(remote_id)) {
+    events->ClipboardText().Forget(remote_id);
     transfers_.Cancel(events.get(), remote_id);
+  }
   {
     std::lock_guard lock(display_resolution_commands_mutex_);
     initial_display_resolutions_.erase(remote_id);
