@@ -377,7 +377,6 @@ export component GalleryView inherits Rectangle {
         selection-toggle := GalleryToolbarButton {
             x: parent.width - self.width; y: 0px;
             horizontal-padding: root.toolbar-button-padding;
-            primary: root.batch;
             alternate-text: GalleryStrings.texts[163];
             text: root.batch ? GalleryStrings.texts[164] : GalleryStrings.texts[163];
             clicked => { root.batch = !root.batch; root.action("selection", ""); }
@@ -616,7 +615,8 @@ export component GalleryView inherits Rectangle {
                 Text { x: 0px; width: parent.width; height: parent.height; text: root.focused.name; color: root.focused.online ? #303943 : DeviceCardStyle.offline-text; font-size: 12px; font-weight: 600; overflow: elide; horizontal-alignment: left; vertical-alignment: center; }
             }
             Rectangle {
-                width: min(focus-state.preferred-width + 22px, 120px); height: 22px;
+                visible: focus-state.text != "";
+                width: self.visible ? min(focus-state.preferred-width + 22px, 120px) : 0px; height: 22px;
                 border-radius: 11px;
                 background: root.controlling ? #ecfdf5 : #f3f4f6;
                 Rectangle {
@@ -834,7 +834,7 @@ export component GalleryView inherits Rectangle {
         }
     }
     Rectangle {
-        y: parent.height - 44px; height: 44px; background: #f8f9fa;
+        y: parent.height - 44px; height: 44px; background: white;
         SurfaceSeparator { y: 0px; width: parent.width; height: 1px; outline-color: UiSurface.separator; }
     }
     // Connection status and pagination remain available in every selection state.
@@ -894,10 +894,10 @@ export component GalleryView inherits Rectangle {
         private property <bool> active: root.drag-page-direction == (edge == 0 ? -1 : 1);
         x: edge == 0 ? 0px : parent.width - self.width; y: 0px;
         width: root.drag-edge-width; height: parent.height; z: 8;
-        background: self.active ? #76aeea38 : #76aeea14;
+        background: self.active ? #1118271c : #1118270a;
         Text {
             text: edge == 0 ? "‹" : "›"; font-size: 24px;
-            color: parent.active ? #357bc0 : #7ba2c9;
+            color: parent.active ? #111827 : #6b7280;
             horizontal-alignment: center; vertical-alignment: center;
         }
     }

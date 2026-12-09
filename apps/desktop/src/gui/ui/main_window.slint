@@ -1349,6 +1349,18 @@ export component MainWindow inherits Window {
         focus-sink := FocusScope {
             x: 0px; y: 0px; width: 0px; height: 0px;
             key-pressed(event) => {
+                if root.reset-password-open {
+                    if event.text == Key.Escape {
+                        root.new-password-input = "";
+                        root.reset-password-invalid = false;
+                        root.reset-password-open = false;
+                    }
+                    return accept;
+                }
+                if root.alias-open {
+                    if event.text == Key.Escape { root.alias-open = false; }
+                    return accept;
+                }
                 if root.feedback-open {
                     if event.text == Key.Escape { root.feedback-open = false; }
                     return accept;
@@ -2537,15 +2549,29 @@ export component MainWindow inherits Window {
         DialogSurface {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: root.compact-language ? 260px : 320px;
+            width: root.compact-language ? 280px : 340px;
             height: reset-content.preferred-height;
             reset-content := VerticalLayout {
                 padding: 24px;
-                spacing: 16px;
+                spacing: 14px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 10px;
+                        background: WorkbenchStyle.field-surface;
+                        Text {
+                            text: FontAwesomeIcons.shield-halved;
+                            font-family: "Font Awesome 6 Free"; font-weight: 900;
+                            font-size: 15px; color: WorkbenchStyle.text;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
                 Text {
                     text: UiStrings.new-password; color: WorkbenchStyle.text;
-                    font-size: 13px; font-weight: 500; wrap: word-wrap;
-                    min-height: 22px; vertical-alignment: center;
+                    font-size: 14px; font-weight: 600; wrap: word-wrap;
+                    min-height: 22px; horizontal-alignment: center; vertical-alignment: center;
                 }
                 PasswordInput {
                     width: parent.width - 48px; height: 38px; text-size: 16px;
@@ -2563,10 +2589,12 @@ export component MainWindow inherits Window {
                     }
                 }
                 if root.reset-password-invalid: Text {
-                    text: UiStrings.invalid-password; color: #b42318; font-size: 12px; wrap: word-wrap;
+                    text: UiStrings.invalid-password; color: #dc2626; font-size: 12px;
+                    horizontal-alignment: center; wrap: word-wrap;
                 }
                 HorizontalLayout {
                     spacing: 12px; height: 34px;
+                    SecondaryButton { text: UiStrings.cancel; height: 34px; horizontal-stretch: 1; clicked => { root.new-password-input = ""; root.reset-password-invalid = false; root.reset-password-open = false; } }
                     PrimaryButton {
                         text: UiStrings.ok; height: 34px; horizontal-stretch: 1;
                         enabled: !root.lan-password-pending;
@@ -2578,7 +2606,6 @@ export component MainWindow inherits Window {
                             } else { root.reset-password-invalid = true; }
                         }
                     }
-                    SecondaryButton { text: UiStrings.cancel; height: 34px; horizontal-stretch: 1; clicked => { root.new-password-input = ""; root.reset-password-invalid = false; root.reset-password-open = false; } }
                 }
             }
         }
@@ -2608,19 +2635,37 @@ export component MainWindow inherits Window {
 
     // Recent connection alias modal.
     if root.alias-open: Rectangle {
-        background: #00000042;
+        background: #11182752;
         z: 40;
         TouchArea { clicked => { focus-sink.focus(); } }
         DialogSurface {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: root.compact-language ? 230px : 320px;
-            height: 160px;
-            VerticalLayout {
-                padding: 20px; spacing: 14px;
-                DialogPromptText { prompt: UiStrings.edit-alias; }
+            width: root.compact-language ? 280px : 340px;
+            height: alias-content.preferred-height;
+            alias-content := VerticalLayout {
+                padding: 24px; spacing: 14px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 10px;
+                        background: WorkbenchStyle.field-surface;
+                        Text {
+                            text: FontAwesomeIcons.pen;
+                            font-family: "Font Awesome 6 Free"; font-weight: 900;
+                            font-size: 14px; color: WorkbenchStyle.text;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+                Text {
+                    text: UiStrings.edit-alias; color: WorkbenchStyle.text;
+                    font-size: 14px; font-weight: 600; wrap: word-wrap;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
                 RoundedLineEdit {
-                    height: 28px;
+                    height: 34px;
                     normal-outline-color: UiSurface.edge;
                     text <=> root.alias-input;
                     accepted => {
@@ -2629,9 +2674,9 @@ export component MainWindow inherits Window {
                     }
                 }
                 HorizontalLayout {
-                    alignment: center; spacing: 8px;
-                    PrimaryButton { text: UiStrings.ok; clicked => { root.recent-edit-alias(root.alias-remote-id, root.alias-input); root.alias-open = false; } }
-                    SecondaryButton { text: UiStrings.cancel; clicked => { root.alias-open = false; } }
+                    spacing: 12px; height: 34px;
+                    SecondaryButton { text: UiStrings.cancel; height: 34px; horizontal-stretch: 1; clicked => { root.alias-open = false; } }
+                    PrimaryButton { text: UiStrings.ok; height: 34px; horizontal-stretch: 1; clicked => { root.recent-edit-alias(root.alias-remote-id, root.alias-input); root.alias-open = false; } }
                 }
             }
         }
@@ -2719,27 +2764,52 @@ export component MainWindow inherits Window {
             interval: 1ms; running: true;
             triggered => { self.running = false; delete-cancel.focus(); }
         }
-        Rectangle { background: #00000042; }
+        Rectangle { background: #11182752; }
         TouchArea { scroll-event(event) => { accept } }
         DialogSurface {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: root.delete-group-name != "" ? 360px : root.compact-language ? 230px : 320px;
-            height: root.delete-group-name != "" ? (root.delete-group-failed ? 210px : 170px) : 140px;
-            VerticalLayout {
-                padding: 20px; spacing: 18px;
+            width: root.delete-group-name != "" ? 360px : root.compact-language ? 280px : 340px;
+            height: delete-content.preferred-height;
+            delete-content := VerticalLayout {
+                padding: 24px; spacing: 14px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 10px;
+                        background: #fef2f2;
+                        Text {
+                            text: FontAwesomeIcons.trash-can;
+                            font-family: "Font Awesome 6 Free"; font-weight: 900;
+                            font-size: 14px; color: #dc2626;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
                 if root.delete-group-name != "": Text {
                     text: GalleryStrings.texts[217] + " · " + root.delete-group-name;
+                    color: WorkbenchStyle.text; font-size: 14px;
                     font-weight: 600; overflow: elide; horizontal-alignment: center;
                 }
-                DialogPromptText { prompt: root.delete-group-name != "" ? GalleryStrings.texts[218] : root.delete-from-gallery ? (root.gallery-group-index > 0 ? GalleryStrings.texts[104] : GalleryStrings.texts[105]) : UiStrings.confirm-delete; }
+                Text {
+                    text: root.delete-group-name != "" ? GalleryStrings.texts[218] : root.delete-from-gallery ? (root.gallery-group-index > 0 ? GalleryStrings.texts[104] : GalleryStrings.texts[105]) : UiStrings.confirm-delete;
+                    color: root.delete-group-name != "" ? WorkbenchStyle.muted : WorkbenchStyle.text;
+                    font-size: root.delete-group-name != "" ? 12px : 14px;
+                    font-weight: root.delete-group-name != "" ? 400 : 600;
+                    wrap: word-wrap; horizontal-alignment: center;
+                }
                 if root.delete-group-failed: Text {
-                    text: GalleryStrings.texts[219]; color: #c53e3e; horizontal-alignment: center;
+                    text: GalleryStrings.texts[219]; color: #dc2626; font-size: 12px; horizontal-alignment: center;
                 }
                 HorizontalLayout {
-                    alignment: center; spacing: 8px;
+                    spacing: 12px; height: 34px;
+                    delete-cancel := WorkbenchButton {
+                        horizontal-stretch: 1; height: 34px; text: UiStrings.cancel;
+                        clicked => { root.delete-open = false; }
+                    }
                     delete-confirm := WorkbenchButton {
-                        width: 88px; height: 32px; primary: true; text: UiStrings.ok;
+                        horizontal-stretch: 1; height: 34px; destructive: true; text: UiStrings.ok;
                         clicked => {
                             if root.delete-group-name != "" {
                                 if !root.delete-group(root.delete-group-name) { root.delete-group-failed = true; return; }
@@ -2747,10 +2817,6 @@ export component MainWindow inherits Window {
                             else { root.recent-delete(root.delete-remote-id); }
                             root.delete-open = false;
                         }
-                    }
-                    delete-cancel := WorkbenchButton {
-                        width: 88px; height: 32px; text: UiStrings.cancel;
-                        clicked => { root.delete-open = false; }
                     }
                 }
             }
@@ -3089,7 +3155,7 @@ export component MainWindow inherits Window {
         TouchArea { clicked => { focus-sink.focus(); } }
         settings-dialog := DialogSurface {
             // Center every content section; the scrollbar sits in the right margin.
-            private property <length> content-inset: 26px;
+            private property <length> content-inset: root.embedded-page-mode ? 24px : 26px;
             private property <length> scrollbar-gutter: 22px;
             x: root.embedded-page-mode ? 0px : (parent.width - self.width) / 2;
             y: root.embedded-page-mode ? 0px : (parent.height - self.height) / 2;
@@ -3110,7 +3176,7 @@ export component MainWindow inherits Window {
                 }
             }
             FlatSurface {
-                x: root.embedded-page-mode ? 20px : settings-dialog.content-inset;
+                x: root.embedded-page-mode ? 24px : settings-dialog.content-inset;
                 y: root.embedded-page-mode ? 10px : 17px;
                 width: root.embedded-page-mode ? 24px : 28px;
                 height: root.embedded-page-mode ? 24px : 28px;
@@ -3126,9 +3192,9 @@ export component MainWindow inherits Window {
                 }
             }
             Text {
-                x: root.embedded-page-mode ? 52px : settings-dialog.content-inset + 38px;
+                x: root.embedded-page-mode ? 56px : settings-dialog.content-inset + 38px;
                 y: root.embedded-page-mode ? 0px : 18px;
-                width: parent.width - self.x - (root.embedded-page-mode ? 20px : settings-dialog.content-inset);
+                width: parent.width - self.x - (root.embedded-page-mode ? 24px : settings-dialog.content-inset);
                 height: root.embedded-page-mode ? 44px : 27px;
                 text: UiStrings.settings;
                 font-size: root.embedded-page-mode ? 15px : 20px;
@@ -3329,7 +3395,14 @@ export component MainWindow inherits Window {
                                 toggle-on-click: false;
                                 clicked => { root.autostart-guide-open = true; }
                             }
-                            SettingsToggleRow { label: UiStrings.daemon; checked <=> root.daemon-enabled; enabled: !root.settings-session-active; divider: false; }
+                            SettingsToggleRow { label: UiStrings.daemon; checked <=> root.daemon-enabled; divider: false; }
+                        }
+                        if root.settings-session-active: Text {
+                            text: GalleryStrings.language == 0
+                                ? "当前存在活跃远程连接，断开后可修改开机自启与文件保存路径。"
+                                : "Disconnect active sessions to change startup and file save path settings.";
+                            wrap: word-wrap;
+                            font-size: 11px; color: #b45309;
                         }
                         if root.service-autostart-platform: Text {
                             text: root.service-autostart-hint; wrap: word-wrap;

@@ -314,10 +314,17 @@ component SensitivityRow inherits StreamSettingRow {
                 border-radius: 1px; background: rail.background;
             }
             Rectangle {
+                x: 0px; y: 0px;
+                width: rail.position-for(slider.value);
+                height: parent.height;
+                border-radius: 2px;
+                background: #111111;
+            }
+            Rectangle {
                 width: 13px; height: self.width; border-radius: self.width / 2;
                 x: rail.position-for(slider.value) - self.width / 2;
                 y: (parent.height - self.height) / 2;
-                background: white; border-width: 1.5px; border-color: #808080;
+                background: white; border-width: 1.5px; border-color: #111111;
             }
         }
         slider := Slider {
