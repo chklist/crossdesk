@@ -503,7 +503,11 @@ function renderStatus(s: Data) {
   text("session-platform", platform);
   const device = savedDevices.find((d) => d.device_alias === s.device_alias);
   element("session-device-id-row").hidden = !device;
-  text("session-device-id", device ? `${device.endpoint}:${device.port}` : "");
+  const formattedEndpoint = !device ? ""
+    : /^\[.*\]:\d+$/.test(device.endpoint) || (/^[^:\[\]]+:\d+$/.test(device.endpoint)) ? device.endpoint
+    : device.endpoint.includes(":") && !device.endpoint.startsWith("[") ? `[${device.endpoint}]:${device.port}`
+    : `${device.endpoint}:${device.port}`;
+  text("session-device-id", formattedEndpoint);
   text("session-access", s.control_allowed ? "查看与操作" : "仅查看");
   text("session-display", `显示器 ${(s.display ?? 0) + 1}`);
   text("session-agent", agentLabel);

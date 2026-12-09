@@ -89,10 +89,7 @@ int GuiApplication::RunUnattended(void* stop_event, void* heartbeat) {
           endpoints.push_back(
               lan::FormatEndpoint(iface.address, lan_->PortFor(iface.address)));
         }
-        try {
-          password = lan_->identity().ReadPassword();
-        } catch (const std::exception&) {
-        }
+        password = lan_->access_password();
       }
       if (now >= next_status_heartbeat || listening != published_listening ||
           endpoints != published_endpoints || password != published_password) {

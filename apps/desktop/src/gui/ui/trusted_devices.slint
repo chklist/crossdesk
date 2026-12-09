@@ -141,10 +141,10 @@ export component TrustedDevicesDialog inherits Rectangle {
         title: TrustStrings.title; icon: FontAwesomeIcons.shield-halved; close-label: TrustStrings.close;
         close => { root.close(); }
         ScrollView {
-            x: 24px; y: 64px;
+            x: 24px; y: dialog.content-top;
             // Extend into the right margin to preserve the existing card width.
-            width: parent.width - 56px + dialog.scrollbar-gutter;
-            height: parent.height - 84px;
+            width: parent.width - 48px + dialog.scrollbar-gutter;
+            height: parent.height - self.y - 20px;
             horizontal-scrollbar-policy: always-off;
             vertical-scrollbar-policy: as-needed;
             viewport-width: self.visible-width;

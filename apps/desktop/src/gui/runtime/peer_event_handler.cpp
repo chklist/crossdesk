@@ -59,10 +59,22 @@ std::string PeerEventHandler::WireId(const std::string& key) const {
   return key;
 }
 
-std::string PeerEventHandler::HistoryControllerId(const std::string& /*remote_id*/) const {
-  const auto session = direct_.lock();
-  if (!session || !session->channel || !lan::IsIpAddress(session->channel->remote_address)) return {};
-  return lan::NormalizeAddress(session->channel->remote_address);
+std::string PeerEventHandler::HistoryControllerId(const std::string& remote_id) const {
+  if (const auto session = direct_.lock();
+      session && session->channel && lan::IsIpAddress(session->channel->remote_address)) {
+    return lan::NormalizeAddress(session->channel->remote_address);
+  }
+#ifdef _WIN32
+  if (owner_.managed_host_frontend_) {
+    std::lock_guard lock(owner_.local_host_state_mutex_);
+    if (const auto found = owner_.local_controller_info_.find(remote_id);
+        found != owner_.local_controller_info_.end()) {
+      const auto address = found->second.value("remote_address", std::string{});
+      if (lan::IsIpAddress(address)) return lan::NormalizeAddress(address);
+    }
+  }
+#endif
+  return {};
 }
 
 void PeerEventHandler::RecordIncomingConnection(const std::string& remote_id, int64_t connected_at) {
@@ -168,7 +180,6 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
   }
 
   if (props) {
-    runtime->is_client_mode_ = true;
     props->connection_status_.store(status);
     if (status != MiniRtcConnectionStatus::MiniRtcConnectionConnecting && status != MiniRtcConnectionStatus::MiniRtcConnectionGathering)
       props->connection_auth_.Complete();
@@ -309,7 +320,6 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
         break;
     }
   } else {
-    runtime->is_client_mode_ = false;
     if (disconnected) {
       runtime->HandleServerControllerDisconnected(remote_id, "connection_closed");
       return;

@@ -25,7 +25,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #endif
-#if defined(__linux__) && !defined(__OHOS__)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__OHOS__)
 #include <sys/stat.h>
 #endif
 
@@ -42,7 +42,7 @@ namespace {
 constexpr const char* kHistoryCipherFile = "history_cipher.key";
 constexpr size_t kHistoryCipherSize = 32;
 
-#if defined(__linux__) && !defined(__OHOS__)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__OHOS__)
 bool RestrictCachePermissions(const std::filesystem::path& path,
                               bool directory = false) {
   const int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
@@ -188,12 +188,12 @@ bool WriteFileAtomically(const std::filesystem::path& target, const void* data,
     if (ec) {
       return false;
     }
-#if defined(__linux__) && !defined(__OHOS__)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__OHOS__)
     if (!RestrictCachePermissions(parent, true)) return false;
 #endif
   }
 
-#if defined(__linux__) && !defined(__OHOS__)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__OHOS__)
   struct stat previous {};
   if (lstat(target.c_str(), &previous) == 0) {
     if (!S_ISREG(previous.st_mode) || previous.st_uid != geteuid()) return false;
@@ -205,7 +205,7 @@ bool WriteFileAtomically(const std::filesystem::path& target, const void* data,
   const std::filesystem::path temporary = TemporaryPathFor(target);
 #if defined(_WIN32)
   FILE* file = _wfopen(temporary.c_str(), L"wb");
-#elif defined(__linux__) && !defined(__OHOS__)
+#elif (defined(__linux__) || defined(__APPLE__)) && !defined(__OHOS__)
   const int fd = open(temporary.c_str(),
                       O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0) return false;
@@ -312,7 +312,7 @@ int SettingsManager::Save() {
 int SettingsManager::Load() {
   std::lock_guard<std::mutex> lock(cache_mutex_);
 
-#if defined(__linux__) && !defined(__OHOS__)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__OHOS__)
   RestrictCachePermissions(owner_.cache_path_, true);
   RestrictCachePermissions(
       std::filesystem::path(owner_.cache_path_) / kHistoryCipherFile);

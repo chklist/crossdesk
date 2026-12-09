@@ -271,6 +271,10 @@ void GuiRuntime::CloseConnectionPeer() {
     std::unique_lock lock(remote_sessions_mutex_);
     peer = std::exchange(peer_, nullptr);
   }
+  for (auto& [id, task] : controller_cleanup_tasks_) {
+    if (task.valid()) task.get();
+  }
+  controller_cleanup_tasks_.clear();
   if (peer_events_) peer_events_->Deactivate();
   UnbindLocalPeer(peer);
   MiniRtcDestroyPeer(&peer);
@@ -278,7 +282,6 @@ void GuiRuntime::CloseConnectionPeer() {
 
 void GuiRuntime::CloseAllRemoteSessions() {
   CloseConnectionPeer();
-  is_client_mode_ = false;
   std::vector<std::shared_ptr<RemoteSession>> sessions;
   {
     std::shared_lock lock(remote_sessions_mutex_);

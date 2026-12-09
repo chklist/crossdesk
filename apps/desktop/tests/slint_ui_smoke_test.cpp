@@ -410,11 +410,11 @@ int RunCaptureMode(
         std::make_shared<slint::VectorModel<crossdesk::ui::RecentConnection>>());
     window->set_recent_group_index(options.page == "main-empty-group" ? 1 : 0);
   } else if (options.page == "main-error") {
-    window->set_remote_id_input("123");
+    window->set_remote_id_input("invalid:99999");
     window->set_connection_input_error(
         window->global<crossdesk::ui::GalleryStrings>().invoke_tr(
-            "请输入完整的 9 位设备 ID", "Enter a complete 9-digit device ID",
-            "Введите полный ID устройства из 9 цифр"));
+            "请输入有效的 IP 或域名", "Enter a valid IP address or hostname",
+            "Введите корректный IP-адрес или имя хоста"));
   } else if (options.page == "main-offline") {
     window->set_lan_listening(false);
     const auto connections = window->get_recent_connections();
@@ -830,18 +830,20 @@ bool VerifyRemoteIdEditing() {
     }
   };
   settle(); // Let the initial timer state settle before the first user edit.
-  for (char digit : std::string("1234")) {
-    key(slint::SharedString(std::string(1, digit)));
+  for (char ch : std::string("192.168.1.20:52888")) {
+    key(slint::SharedString(std::string(1, ch)));
     settle(); // Separate edits must not leave the formatter repeating.
   }
-  if (std::string(window->get_remote_id_input()) != "1234") return false;
+  if (std::string(window->get_remote_id_input()) != "192.168.1.20:52888") return false;
   window->window().dispatch_key_press_event(slint::platform::key_codes::Control);
   key("a");
   window->window().dispatch_key_release_event(slint::platform::key_codes::Control);
   settle(); // Formatting must not repeatedly collapse the selection.
-  key("5");
-  settle();
-  return std::string(window->get_remote_id_input()) == "5";
+  for (char ch : std::string("host.local")) {
+    key(slint::SharedString(std::string(1, ch)));
+    settle();
+  }
+  return std::string(window->get_remote_id_input()) == "host.local";
 }
 
 } // namespace

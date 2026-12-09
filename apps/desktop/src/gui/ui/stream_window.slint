@@ -1752,13 +1752,13 @@ export component StreamWindow inherits Window {
                         y: root.stats-header-height + index * stats-table.row-height;
                         width: parent.width;
                         height: stats-table.row-height;
-                        background: index == root.stats-rows.length - 1 ? #edf4ff : transparent;
+                        background: index == root.stats-rows.length - 1 ? #f3f4f6 : transparent;
                         border-radius: UiRadius.control;
                         Text {
                             x: 4px;
                             width: stats-table.label-column-width - 8px;
                             text: row.label;
-                            color: index == root.stats-rows.length - 1 ? #275188 : #667085;
+                            color: index == root.stats-rows.length - 1 ? #111111 : #667085;
                             font-size: ImGuiFontStyle.body;
                             font-weight: index == root.stats-rows.length - 1 ? 600 : 400;
                             vertical-alignment: center;
@@ -1767,7 +1767,7 @@ export component StreamWindow inherits Window {
                             x: stats-table.label-column-width + 4px;
                             width: stats-table.value-column-width - 8px;
                             text: row.inbound;
-                            color: index == root.stats-rows.length - 1 ? #275188 : #344054;
+                            color: index == root.stats-rows.length - 1 ? #111111 : #344054;
                             font-size: ImGuiFontStyle.body;
                             font-weight: index == root.stats-rows.length - 1 ? 600 : 400;
                             horizontal-alignment: right;
@@ -1778,7 +1778,7 @@ export component StreamWindow inherits Window {
                             x: stats-table.label-column-width + stats-table.value-column-width + 4px;
                             width: stats-table.value-column-width - 8px;
                             text: row.outbound;
-                            color: index == root.stats-rows.length - 1 ? #275188 : #344054;
+                            color: index == root.stats-rows.length - 1 ? #111111 : #344054;
                             font-size: ImGuiFontStyle.body;
                             font-weight: index == root.stats-rows.length - 1 ? 600 : 400;
                             horizontal-alignment: right;
@@ -1789,7 +1789,7 @@ export component StreamWindow inherits Window {
                             x: stats-table.label-column-width + stats-table.value-column-width * 2 + 4px;
                             width: stats-table.loss-column-width - 8px;
                             text: row.loss-rate;
-                            color: index == root.stats-rows.length - 1 ? #275188 : #667085;
+                            color: index == root.stats-rows.length - 1 ? #111111 : #667085;
                             font-size: ImGuiFontStyle.body;
                             font-weight: index == root.stats-rows.length - 1 ? 600 : 400;
                             horizontal-alignment: right;
@@ -1891,14 +1891,14 @@ export component StreamWindow inherits Window {
                                 : max(0px, parent.width - metric-label.width - 6px);
                             x: parent.width - self.width; y: 2px; height: 16px;
                             border-radius: 4px;
-                            background: index == 4 ? #edf3fc : index == 5
-                                ? (root.stats-encryption-enabled ? #eaf6ee : #fff3e3) : transparent;
+                            background: index == 4 ? #f3f4f6 : index == 5
+                                ? (root.stats-encryption-enabled ? #ecfdf5 : #fffbeb) : transparent;
                             Text {
                                 x: parent.badge-padding; y: 0px; height: parent.height;
                                 width: max(0px, parent.width - parent.badge-padding * 2 - parent.icon-width);
                                 text: reading;
-                                color: index == 4 ? #275188 : index == 5
-                                    ? (root.stats-encryption-enabled ? #18794e : #946015) : #253247;
+                                color: index == 4 ? #374151 : index == 5
+                                    ? (root.stats-encryption-enabled ? #059669 : #92400e) : #111111;
                                 font-size: (index == 4 || index == 5) ? ImGuiFontStyle.small : ImGuiFontStyle.body;
                                 font-weight: 600; horizontal-alignment: right;
                                 vertical-alignment: center; overflow: elide;
@@ -2093,7 +2093,7 @@ export component StreamWindow inherits Window {
                     display-touch.has-hover && display-touch.mouse-y >= 8px
                         && floor((display-touch.mouse-y - 8px) / 30px) < root.displays.length
                     ? floor((display-touch.mouse-y - 8px) / 30px) : -1;
-                x: control.x + display-button.x;
+                x: clamp(control.x + display-button.x, 4px, max(4px, video.width - 180px - 4px));
                 y: root.display-menu-y;
                 width: 180px;
                 height: self.expanded-height * root.display-menu-progress;
@@ -2155,7 +2155,7 @@ export component StreamWindow inherits Window {
             }
 
             if root.secure-attention-supported && root.shortcut-menu-open: StreamControlSurface {
-                x: control.x + shortcut-button.x; y: root.shortcut-menu-y;
+                x: clamp(control.x + shortcut-button.x, 4px, max(4px, video.width - 180px - 4px)); y: root.shortcut-menu-y;
                 width: 180px; height: root.shortcut-menu-height; z: 11;
                 TouchArea { mouse-cursor: default; scroll-event(event) => { accept } }
                 VerticalLayout {

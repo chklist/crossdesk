@@ -116,11 +116,11 @@ component NetworkRow inherits Rectangle {
             }
             if !root.heading: Text {
                 x: 0px; y: 8px; height: 20px; width: 14px;
-                text: "↓"; color: #2676b9; font-size: 12px; vertical-alignment: center;
+                text: "↓"; color: #111111; font-size: 12px; vertical-alignment: center;
             }
             if !root.heading: Text {
                 x: 17px; y: 8px; height: 20px; width: parent.width - 17px;
-                text: root.device.inbound; color: #293746; font-family: UiFontStyle.mono; font-size: 12px;
+                text: root.device.inbound; color: #111111; font-family: UiFontStyle.mono; font-size: 12px;
                 vertical-alignment: center; overflow: elide;
             }
             if !root.heading: Text {

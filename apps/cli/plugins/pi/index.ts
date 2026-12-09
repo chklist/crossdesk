@@ -30,7 +30,7 @@ export default function crossdesk(pi: ExtensionAPI) {
     description: "Open a human-only remote desktop view (Ctrl+] for commands)",
     handler: async (args, ctx) => {
       if (ctx.mode !== "tui" || !ctx.hasUI || !process.stdin.isTTY || !process.stdout.isTTY) {
-        ctx.ui.notify("CrossDesk embedded view requires Pi interactive TUI. Run crossdesk-cli <device-id> in a terminal.", "warning");
+        ctx.ui.notify("CrossDesk embedded view requires Pi interactive TUI. Run crossdesk-cli <ip-or-host[:port]> in a terminal.", "warning");
         return;
       }
       if (stop) { ctx.ui.notify("A CrossDesk view is already open", "warning"); return; }
@@ -40,9 +40,9 @@ export default function crossdesk(pi: ExtensionAPI) {
         ctx.ui.notify("CROSSDESK_CELL_ASPECT must be auto or a width/height ratio from 0.2 to 2", "warning");
         return;
       }
-      const device = (args.trim() || await ctx.ui.input("CrossDesk device ID", "9 digits"))?.trim();
+      const device = (args.trim() || await ctx.ui.input("CrossDesk host", "192.168.1.20:52888 or hostname"))?.trim();
       if (!device) return;
-      if (!/^\d{9}$/.test(device)) { ctx.ui.notify("Expected a 9-digit device ID", "error"); return; }
+      if (/[\s\x00-\x1f\x7f]/.test(device) || device.length > 255) { ctx.ui.notify("Expected a valid IP address or hostname (optionally with :port)", "error"); return; }
       // A custom masked prompt keeps credentials out of the editor, history,
       // extension messages, model tools and package configuration.
       let password = await ctx.ui.custom<string | undefined>((tui, _theme, _keys, done) => {

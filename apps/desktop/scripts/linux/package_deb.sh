@@ -81,7 +81,6 @@ DESKTOP_DIR="$DEB_DIR/usr/share/applications"
 install -d "$DEBIAN_DIR" "$BIN_DIR" "$PRIVATE_DIR" "$DESKTOP_DIR"
 install -m 0755 "$SCRIPT_DIR/autostart_postinst.sh" "$DEBIAN_DIR/postinst"
 install -m 0755 "$BUILD_BINARY" "$PRIVATE_DIR/crossdesk-bin"
-install -m 0755 "$(dirname "$BUILD_BINARY")/crossdesk_updater" "$PRIVATE_DIR/crossdesk_updater"
 
 # PipeWire is deliberately optional. The Wayland capturer resolves PipeWire
 # 0.3 with dlopen() so the same package can run on Ubuntu 20.04 without the
@@ -120,10 +119,10 @@ if [[ -n "$SLINT_NEEDED" ]]; then
     strip --strip-unneeded "$PRIVATE_DIR/$SLINT_NEEDED"
 fi
 
-# Check the staged files with only their private runtime directory available.
+# Check the staged executable with only its private runtime directory available.
 # ldd -r can exit successfully even when it reports unresolved symbols, so its
-# diagnostics must also be checked. This does not start the GUI or updater.
-for executable in crossdesk-bin crossdesk_updater; do
+# diagnostics must also be checked. This does not start the GUI.
+for executable in crossdesk-bin; do
     dependency_report="$WORK_DIR/$executable.ldd"
     if ! env -u LD_PRELOAD -u LD_AUDIT LD_LIBRARY_PATH="$PRIVATE_DIR" \
         ldd -r "$PRIVATE_DIR/$executable" > "$dependency_report" 2>&1 || \

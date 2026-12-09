@@ -66,13 +66,10 @@ struct RecentConnectionsState {
 
 struct PeerState {
   MiniRtcPeerPtr *peer_ = nullptr;
-  std::string video_primary_label_ = "primary_display";
-  std::string video_secondary_label_ = "secondary_display";
   std::string audio_label_ = "audio";
   std::string data_label_ = kDataStream;
   std::string mouse_label_ = kMouseStream;
   std::string keyboard_label_ = kKeyboardStream;
-  std::string info_label_ = "info";
   std::string control_data_label_ = kControlStream;
   std::string file_label_ = kFileStream;
   std::string file_feedback_label_ = kFileFeedbackStream;

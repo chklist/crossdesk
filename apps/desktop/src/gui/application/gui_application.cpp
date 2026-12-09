@@ -2959,7 +2959,8 @@ void GuiApplication::Tick() {
       listener_error = available_interfaces[interface_index].error;
     }
     ui_->main->set_lan_listener_error(UiText(listener_error));
-    if (lan_error_.empty() && !host_lan_error.empty()) lan_error_ = host_lan_error;
+    if (!host_lan_error.empty()) lan_error_ = host_lan_error;
+    else if (attached) lan_error_.clear();
   } else
 #endif
   if (LanAvailable()) {

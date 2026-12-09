@@ -1,4 +1,4 @@
-import { FlatSurface, UiSurface } from "ui_surface.slint";
+import { FlatSurface, SurfaceSeparator, UiSurface } from "ui_surface.slint";
 import { UiRadius } from "ui_radius.slint";
 import { ScrollView } from "std-widgets.slint";
 import { ButtonStyle, ImGuiFontStyle, UiFontStyle } from "common.slint";
@@ -36,7 +36,7 @@ component SessionButton inherits FlatSurface {
     outline-enabled: !root.danger;
     outline-color: root.pointer-feedback && touch.pressed ? ButtonStyle.pressed-border
         : root.pointer-feedback && touch.has-hover ? ButtonStyle.hover-border : ButtonStyle.border;
-    background: root.danger ? (root.pointer-feedback && touch.pressed ? #b42318 : root.pointer-feedback && touch.has-hover ? #f04438 : #d92d20)
+    background: root.danger ? (root.pointer-feedback && touch.pressed ? #991b1b : root.pointer-feedback && touch.has-hover ? #b91c1c : #dc2626)
                            : (root.pointer-feedback && touch.pressed ? ButtonStyle.pressed
                               : root.pointer-feedback && touch.has-hover ? ButtonStyle.hover : ButtonStyle.surface);
     animate background, outline-color { duration: 120ms; }
@@ -108,7 +108,7 @@ export component ServerPanel inherits Rectangle {
     private property <length> confirmation-space: root.controllers.length > 1 ? 6px + confirmation.preferred-height : 0px;
     private property <string> hovered-name;
     private property <length> tooltip-y;
-    out property <length> content-height: 10px + 24px + (root.controllers.length > 1 ? min(root.controllers.length, 6) * 34px : 28px) + 8px + root.footer-height + 10px + root.confirmation-space + (root.file-transfer-visible ? 58px : 0px);
+    out property <length> content-height: 10px + 28px + (root.controllers.length > 1 ? min(root.controllers.length, 6) * 34px : 28px) + 8px + root.footer-height + 10px + root.confirmation-space + (root.file-transfer-visible ? 58px : 0px);
     callback controller-selected(int);
     callback select-file;
     callback disconnect-controller(string);
@@ -125,14 +125,22 @@ export component ServerPanel inherits Rectangle {
             background: white; outline-color: UiSurface.edge;
             border-radius: root.border-radius;
             TouchArea { }
+            Rectangle {
+                x: 10px; y: 18px; width: 7px; height: 7px; border-radius: 3.5px;
+                background: #f59e0b;
+            }
             Text {
-                x: 10px; y: 10px; width: parent.width - 20px; height: 24px;
+                x: 23px; y: 10px; width: parent.width - 33px; height: 24px;
                 text: ServerStrings.heading + (root.controllers.length > 1 ? " · " + root.controllers.length : "");
                 color: #111111; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide;
             }
+            SurfaceSeparator {
+                x: 10px; y: 34px; width: parent.width - 20px; height: 1px;
+                outline-color: UiSurface.separator;
+            }
             list := ScrollView {
-                x: 10px; y: 34px; width: parent.width - 20px;
-                height: max(0px, root.height - 34px - root.footer-height - 18px - root.confirmation-space - (root.file-transfer-visible ? 58px : 0px));
+                x: 10px; y: 38px; width: parent.width - 20px;
+                height: max(0px, root.height - 38px - root.footer-height - 18px - root.confirmation-space - (root.file-transfer-visible ? 58px : 0px));
                 viewport-width: self.visible-width;
                 viewport-height: root.controllers.length * (root.controllers.length > 1 ? 34px : 28px);
                 for controller[index] in root.controllers: row := Rectangle {
@@ -140,9 +148,9 @@ export component ServerPanel inherits Rectangle {
                     width: list.visible-width; height: root.controllers.length > 1 ? 32px : 28px;
                     select := Rectangle {
                         x: 0px; y: 0px;
-                        width: parent.width - (root.controllers.length > 1 ? disconnect.width + 4px : status.preferred-width + 8px);
+                        width: parent.width - (root.controllers.length > 1 ? disconnect.width + 4px : status-pill.width + 6px);
                         height: parent.height; border-radius: UiRadius.control;
-                        background: root.controllers.length > 1 && index == root.selected-controller ? #eff6ff : select-touch.has-hover ? #f3f4f6 : transparent;
+                        background: root.controllers.length > 1 && index == root.selected-controller ? #f3f4f6 : select-touch.has-hover ? #f9fafb : transparent;
                         if root.controllers.length > 1: FlatSurface {
                             x: 4px; y: (parent.height - 13px) / 2; width: 13px; height: 13px;
                             border-radius: 7px; outline-color: index == root.selected-controller ? #111111 : UiSurface.edge;
@@ -179,10 +187,19 @@ export component ServerPanel inherits Rectangle {
                         accessible-action-default => { root.selected-controller = index; root.controller-selected(index); }
 
                     }
-                    status := Text {
+                    status-pill := Rectangle {
                         visible: root.controllers.length == 1;
-                        x: parent.width - self.preferred-width; height: parent.height;
-                        text: ServerStrings.connected; color: #16a34a; font-size: 12px; vertical-alignment: center;
+                        x: parent.width - self.width; y: (parent.height - self.height) / 2;
+                        width: status.preferred-width + 18px; height: 20px;
+                        border-radius: 10px; background: #ecfdf5;
+                        Rectangle {
+                            x: 6px; y: 7.5px; width: 5px; height: 5px; border-radius: 2.5px;
+                            background: #10b981;
+                        }
+                        status := Text {
+                            x: 14px; width: self.preferred-width; height: parent.height;
+                            text: ServerStrings.connected; color: #059669; font-size: 11px; font-weight: 500; vertical-alignment: center;
+                        }
                     }
                     disconnect := SessionButton {
                         visible: root.controllers.length > 1;
@@ -191,6 +208,10 @@ export component ServerPanel inherits Rectangle {
                         clicked => { root.confirming-disconnect = false; root.disconnect-controller(controller.remote-id); }
                     }
                 }
+            }
+            SurfaceSeparator {
+                x: 10px; y: list.y + list.height + 3px; width: parent.width - 20px; height: 1px;
+                outline-color: UiSurface.separator;
             }
             footer := Rectangle {
                 x: 10px; y: list.y + list.height + 8px; width: parent.width - 20px; height: root.footer-height;
@@ -220,10 +241,21 @@ export component ServerPanel inherits Rectangle {
                 text: ServerStrings.confirm-disconnect; color: #d92d20; font-size: 12px; wrap: word-wrap;
             }
             if root.file-transfer-visible: VerticalLayout {
-                x: 10px; y: root.height - 62px; width: parent.width - 20px; height: 52px; spacing: 2px;
-                Text { text: root.current-file-name; color: #596575; font-size: 11px; overflow: elide; }
-                Text { text: root.file-size-text; color: #596575; font-size: 11px; overflow: elide; }
-                Text { text: round(root.file-progress * 100) + "%  " + root.file-progress-text; font-family: UiFontStyle.mono; color: #2563eb; font-size: 11px; overflow: elide; }
+                x: 10px; y: root.height - 62px; width: parent.width - 20px; height: 52px; spacing: 3px;
+                Text { text: root.current-file-name; color: #374151; font-size: 11px; font-weight: 500; overflow: elide; }
+                Rectangle {
+                    height: 4px; border-radius: 2px; background: #e5e7eb; clip: true;
+                    Rectangle {
+                        x: 0px; y: 0px;
+                        width: parent.width * clamp(root.file-progress, 0, 1);
+                        height: parent.height; border-radius: 2px; background: #111111;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: root.file-size-text; color: #6b7280; font-size: 10px; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: round(root.file-progress * 100) + "%  " + root.file-progress-text; font-family: UiFontStyle.mono; color: #111111; font-size: 10px; font-weight: 600; overflow: elide; }
+                }
             }
         }
         // Draw outside the scrolling list so its last row can reveal its name.

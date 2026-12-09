@@ -59,18 +59,18 @@ export global ControlStyle {
     out property <color> surface: #f3f4f6;
     out property <color> hover: #e5e7eb;
     out property <color> pressed: #d1d5db;
-    out property <color> selected: #eff6ff;
-    out property <color> selected-hover: #dbeafe;
-    out property <color> selected-pressed: #bfdbfe;
-    out property <color> selected-text: #1d4ed8;
+    out property <color> selected: #f3f4f6;
+    out property <color> selected-hover: #e5e7eb;
+    out property <color> selected-pressed: #d1d5db;
+    out property <color> selected-text: #111111;
     out property <color> disabled: #f3f4f6;
     out property <color> icon: #4b5563;
     out property <color> input-surface: #f9fafb;
     out property <color> input-focused: #ffffff;
     out property <color> input-placeholder: #9ca3af;
-    // Subtle neutral/blue tints over white match the field fills for standard LineEdit.
+    // Subtle neutral tints over white match the field fills for standard LineEdit.
     out property <color> input-tint: #11182708;
-    out property <color> input-focus-tint: #3b82f608;
+    out property <color> input-focus-tint: #1118270a;
 }
 
 // Action buttons use a crisp white surface and 1px hairline border.
@@ -194,6 +194,7 @@ export component IconButton inherits Rectangle {
 
     touch := TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
@@ -465,6 +466,7 @@ export component ImGuiCheckBox inherits FlatSurface {
     }
     check-touch := TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.checked = !root.checked; }
     }
 }
@@ -489,6 +491,7 @@ export component MiniToggleSwitch inherits Rectangle {
     }
     TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.checked = !root.checked; root.toggled(root.checked); }
     }
 }
@@ -504,20 +507,20 @@ export component CompactButton inherits FlatSurface {
     width: 34px;
     height: 24px;
     background: !root.enabled ? (root.quiet ? transparent : ControlStyle.disabled)
-              : button-touch.pressed ? (root.primary ? #82b8f2 : ButtonStyle.pressed)
-              : button-touch.has-hover ? (root.primary ? #b8d9fb : ButtonStyle.hover)
-              : root.primary ? #a8d0fa : root.quiet ? transparent : ButtonStyle.surface;
-    outline-enabled: !root.quiet;
+              : button-touch.pressed ? (root.primary ? #000000 : ButtonStyle.pressed)
+              : button-touch.has-hover ? (root.primary ? #242424 : ButtonStyle.hover)
+              : root.primary ? #111111 : root.quiet ? transparent : ButtonStyle.surface;
+    outline-enabled: !root.quiet && !root.primary;
     outline-color: !root.enabled ? ButtonStyle.disabled-border
-        : root.primary ? UiSurface.focus
         : button-touch.pressed ? ButtonStyle.pressed-border
         : button-touch.has-hover ? ButtonStyle.hover-border : ButtonStyle.border;
     border-radius: UiRadius.control;
     animate background, outline-color { duration: 100ms; }
     Text {
         text: root.text;
-        color: root.enabled ? #24272d : #8e9298;
+        color: !root.enabled ? #9ca3af : root.primary ? white : #24272d;
         font-size: root.text-size;
+        font-weight: 500;
         overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -552,6 +555,7 @@ export component PrimaryButton inherits FlatSurface {
 
     touch := TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -613,6 +617,7 @@ export component ToggleSwitch inherits Rectangle {
 
     TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => {
             if root.toggle-on-click {
                 root.checked = !root.checked;

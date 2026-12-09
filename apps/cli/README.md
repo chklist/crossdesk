@@ -1,6 +1,6 @@
 # CrossDesk CLI
 
-CrossDesk 的终端主控客户端，源码位于本仓库的 `apps/cli`。通过真实 MiniRTC ID 会话观看远程桌面；默认只读、静音。包含 ANSI 象限字符画面、局部放大和平移、Kitty / Sixel 图形后端，以及 Pi 自定义 TUI 扩展。
+CrossDesk 的终端主控客户端，源码位于本仓库的 `apps/cli`。通过 MiniRTC IP / 域名直连会话观看远程桌面；默认只读、静音。包含 ANSI 象限字符画面、局部放大和平移、Kitty / Sixel 图形后端，以及 Pi 自定义 TUI 扩展。
 
 ## 画面预览
 
@@ -26,16 +26,16 @@ CrossDesk 的终端主控客户端，源码位于本仓库的 `apps/cli`。通�
 ```sh
 npm install -g @chunkdash/crossdesk-cli@latest
 crossdesk-cli doctor --json
-crossdesk-cli 123456789
+crossdesk-cli 192.168.1.20:52888
 ```
 
-将示例 ID 替换为被控电脑的 9 位 ID，按提示隐藏输入密码。`doctor` 仅检查本机环境，不发起连接。更新到最新版时重新执行上述安装命令。
+将示例地址替换为被控电脑的 IP 或域名（不填端口时默认 `52888`），按提示隐藏输入密码。`doctor` 仅检查本机环境，不发起连接。更新到最新版时重新执行上述安装命令。
 
 无需全局安装时，使用 `npx`，首次运行会下载对应平台包：
 
 ```sh
 npx @chunkdash/crossdesk-cli@latest doctor --json
-npx @chunkdash/crossdesk-cli@latest 123456789
+npx @chunkdash/crossdesk-cli@latest 192.168.1.20:52888
 ```
 
 请安装统一入口并保留 npm 的可选依赖，不要使用 `--omit=optional`。仅安装平台包不会注册命令。运行要求、旧包迁移及安装排障见 [安装指南](docs/npm-distribution.md)。
@@ -49,21 +49,21 @@ npx @chunkdash/crossdesk-cli@latest 123456789
 xmake f -y --CROSSDESK_BUILD_DESKTOP=n --CROSSDESK_BUILD_CLI=y --USE_CUDA=n -m release
 xmake build crossdesk-cli
 xmake run crossdesk-cli doctor --json
-xmake run crossdesk-cli 123456789 --quality high --zoom native
+xmake run crossdesk-cli 192.168.1.20:52888 --quality high --zoom native
 ```
 
 构建后可直接运行 `build/<platform>/<arch>/release/crossdesk-cli`，也可将对应目录加入 PATH；Windows 的文件名为 `crossdesk-cli.exe`。
 
 ### 常用连接命令
 
-以下示例适用于 npm 全局安装，或已将原生程序加入 PATH 的环境。`crossdesk-cli <设备ID> [选项]` 为默认连接方式，`view <设备ID>` 保留为兼容别名。设备 ID 是格式示例，使用时替换为你有权访问的设备，密码通过隐藏提示输入：
+以下示例适用于 npm 全局安装，或已将原生程序加入 PATH 的环境。`crossdesk-cli <IP或域名[:端口]> [选项]` 为默认连接方式，`view <IP或域名[:端口]>` 保留为兼容别名。地址为格式示例，使用时替换为你有权访问的远端主机，密码通过隐藏提示输入：
 
 ```sh
-crossdesk-cli 123456789 --renderer kitty
-crossdesk-cli 123456789 --renderer sixel --fps 8
-crossdesk-cli 123456789 --renderer ansi --zoom native
-crossdesk-cli 123456789 --quality balanced --fps 8
-crossdesk-cli 123456789 --display 1
+crossdesk-cli 192.168.1.20:52888 --renderer kitty
+crossdesk-cli 192.168.1.20:52888 --renderer sixel --fps 8
+crossdesk-cli 192.168.1.20:52888 --renderer ansi --zoom native
+crossdesk-cli 192.168.1.20:52888 --quality balanced --fps 8
+crossdesk-cli 192.168.1.20:52888 --display 1
 ```
 
 默认请求 `high` 画质（最高 1920 × 1080）和清晰度优先策略，`--display` 的索引从 `0` 开始。交互 CLI 默认本地输出目标为 30 FPS，远端供帧会随输出耗时自适应；显式 `--fps` 固定目标和相应预览请求，各帧率下均优先保持分辨率，实际画质与帧率仍取决于设备、终端与链路。更多参数见 [主 README](../../README_ZH.md#cli) 和 [终端使用指南](docs/terminal-client.md)。
@@ -87,7 +87,7 @@ crossdesk-cli 123456789 --display 1
 
 ## 功能范围与更多帮助
 
-CLI 仅控制远程电脑，不提供音频播放、文件传输、剪贴板同步或 IP 直连，也不能连接开启可信设备限制的电脑。被控端需要有可用桌面，自托管服务器需支持 CLI 临时身份。
+CLI 仅控制远程电脑（通过 IP / 域名直连，默认端口 `52888`），不提供音频播放、文件传输或剪贴板同步，也不能连接开启可信设备限制的电脑。被控端需要有可用桌面（或已启用 Windows 无人值守服务）。
 
 - [终端使用指南](docs/terminal-client.md)：参数、显示、输入、Pi 扩展和故障排查。
 - [npm 安装与分发](docs/npm-distribution.md)：平台要求、旧版迁移、打包和发布。

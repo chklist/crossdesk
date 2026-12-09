@@ -44,7 +44,6 @@ RequestExecutionLevel admin
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
-Var UpdateMode
 
 Function .onInit
     !if "${TARGET_ARCH}" == "x64"
@@ -54,13 +53,6 @@ Function .onInit
             Abort
         ${EndIf}
     !endif
-    ${GetParameters} $0
-    ClearErrors
-    ${GetOptions} $0 "/CROSSDESK_UPDATE" $1
-    StrCpy $UpdateMode 0
-    ${IfNot} ${Errors}
-        StrCpy $UpdateMode 1
-    ${EndIf}
 FunctionEnd
 
 Name "${PRODUCT_NAME} ${PRODUCT_VERSION}"
@@ -78,11 +70,6 @@ InstallDirRegKey HKCU "Software\${PRODUCT_NAME}" "InstallDir"
 ShowInstDetails show
 
 Section "MainSection"
-    ; The updater has already coordinated shutdown. Never kill unrelated
-    ; instances by name during an unattended upgrade.
-    ${If} $UpdateMode = 1
-        Goto installApp
-    ${EndIf}
     ; Check if CrossDesk is running
     StrCpy $1 "CrossDesk.exe"
     
@@ -131,7 +118,7 @@ installApp:
     Call RegisterInstalledService
 
     ; Import the previous user's startup preference after installing service
-    ; binaries. The migration CLI also runs during a silent updater install.
+    ; binaries.
     ClearErrors
     ExecWait '"$INSTDIR\CrossDesk.exe" --autostart-migrate' $0
     ${If} ${Errors}
@@ -197,7 +184,7 @@ uninstallApp:
     Call un.UnregisterInstalledService
     SetShellVarContext all
     IfFileExists "$APPDATA\CrossDeskUnattended" 0 keepMachineProfile
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Delete the machine device ID, saved password and trusted devices? Choose No to keep them for reinstallation." /SD IDNO IDNO keepMachineProfile
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Delete the machine LAN identity, saved password and trusted devices? Choose No to keep them for reinstallation." /SD IDNO IDNO keepMachineProfile
     ClearErrors
     ExecWait '"$INSTDIR\CrossDesk.exe" --purge-unattended-profile' $0
     ${If} ${Errors}
@@ -240,9 +227,6 @@ SectionEnd
 
 ; ------ Functions ------
 Function LaunchApp
-    ${If} $UpdateMode = 1
-        Return
-    ${EndIf}
     Exec "$INSTDIR\CrossDesk.exe"
 FunctionEnd
 

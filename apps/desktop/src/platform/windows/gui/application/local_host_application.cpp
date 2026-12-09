@@ -47,6 +47,7 @@ bool GuiRuntime::ForwardUserSessionData(const std::string& id,
   const bool audio = type == static_cast<int>(ControlType::audio_capture);
   uint64_t epoch = 0;
   int64_t connected_at = 0;
+  std::string remote_address;
   {
     std::lock_guard lock(local_host_state_mutex_);
     const auto found = local_controller_info_.find(id);
@@ -63,12 +64,22 @@ bool GuiRuntime::ForwardUserSessionData(const std::string& id,
     if (host_info) found->second["host_info"] = action;
     if (preview) found->second["preview"] = action;
   }
+  {
+    std::shared_lock lock(remote_sessions_mutex_);
+    if (const auto it = lan_controllers_.find(id);
+        it != lan_controllers_.end() && it->second.session &&
+        it->second.session->channel &&
+        lan::IsIpAddress(it->second.session->channel->remote_address)) {
+      remote_address = lan::NormalizeAddress(it->second.session->channel->remote_address);
+    }
+  }
   if (local_gui_ready_ && local_host_ &&
       (user_stream || user_control || host_info || preview || audio)) {
     // IPC uses the native label; the Web alias belongs to the SCTP boundary.
     const auto& forwarded_stream = stream == kWebControlStream ? control_data_label_ : stream;
     if (!local_host_->Send({{"op", "data"}, {"id", id}, {"epoch", epoch},
-        {"connected_at", connected_at}, {"stream", forwarded_stream},
+        {"connected_at", connected_at}, {"remote_address", remote_address},
+        {"stream", forwarded_stream},
         {"bytes", Json::binary(std::vector<uint8_t>(data, data + size))}})) {
       LOG_WARN(
           "Cannot forward user-session data on {}; reconnecting local frontend",
@@ -95,6 +106,16 @@ void GuiRuntime::PublishLocalHostStatus() {
       info = found->second;
     }
     if (auto device = VerifiedController(id)) info["verified"] = DeviceInfo(*device);
+    {
+      std::shared_lock lock(remote_sessions_mutex_);
+      if (const auto it = lan_controllers_.find(id);
+          it != lan_controllers_.end() && it->second.session &&
+          it->second.session->channel &&
+          lan::IsIpAddress(it->second.session->channel->remote_address)) {
+        info["remote_address"] =
+            lan::NormalizeAddress(it->second.session->channel->remote_address);
+      }
+    }
     controllers[id] = std::move(info);
   }
 
@@ -108,10 +129,7 @@ void GuiRuntime::PublishLocalHostStatus() {
     lan_listen_all = lan_->identity().listen_all();
     lan_password_pending = lan_->password_pending();
     lan_selected_address = lan_->identity().settings().value("address", "");
-    try {
-      lan_password = lan_->identity().ReadPassword();
-    } catch (const std::exception&) {
-    }
+    lan_password = lan_->access_password();
     for (const auto& iface : lan_->interfaces()) {
       lan_interfaces.push_back({
           {"address", iface.address},
@@ -151,7 +169,7 @@ void GuiRuntime::PublishLocalHostStatus() {
     if (trusted_devices_)
       for (const auto& device : trusted_devices_->List()) trusted.push_back(DeviceInfo(device));
   }
-  for (const char* field : {"config", "trusted", "controllers", "lan_interfaces"}) {
+  for (const char* field : {"config", "trusted", "controllers", "lan_interfaces", "lan_password"}) {
     if (status.contains(field) && local_host_status_.values.contains(field) &&
         status.at(field) == local_host_status_.values.at(field)) status.erase(field);
   }
@@ -205,12 +223,15 @@ void GuiApplication::TickLocalHost() {
     local_controller_info_.erase(id);
   };
   const auto ensure_mirror = [this, &remove_mirror](
-      const std::string& id, uint64_t epoch, int64_t connected_at) {
+      const std::string& id, uint64_t epoch, int64_t connected_at,
+      const std::string& remote_address) {
     if (!peer_ || !peer_events_ || !epoch || id.empty() || id.size() > 128)
       return false;
     uint64_t existing = 0;
     {
       std::lock_guard lock(local_host_state_mutex_);
+      if (!remote_address.empty())
+        local_controller_info_[id]["remote_address"] = remote_address;
       const auto found = mirrored_controllers_.find(id);
       if (found != mirrored_controllers_.end()) existing = found->second;
     }
@@ -542,7 +563,8 @@ void GuiApplication::TickLocalHost() {
           }
           for (const auto& id : removed) remove_mirror(id);
           for (const auto& [id, info] : controllers.items()) {
-            if (!ensure_mirror(id, info.at("epoch"), info.value("connected_at", int64_t{0}))) {
+            if (!ensure_mirror(id, info.at("epoch"), info.value("connected_at", int64_t{0}),
+                               info.value("remote_address", std::string{}))) {
               applied = false;
               continue;
             }
@@ -590,7 +612,8 @@ void GuiApplication::TickLocalHost() {
                                data.size(), request);
       } else if (op == "data") {
         const auto id = message.at("id").get<std::string>();
-        if (!ensure_mirror(id, message.at("epoch"), message.value("connected_at", int64_t{0}))) continue;
+        if (!ensure_mirror(id, message.at("epoch"), message.value("connected_at", int64_t{0}),
+                           message.value("remote_address", std::string{}))) continue;
         const auto stream = message.at("stream").get<std::string>();
         const auto& data = message.at("bytes").get_binary();
         deliver(id, stream, reinterpret_cast<const char*>(data.data()), data.size());

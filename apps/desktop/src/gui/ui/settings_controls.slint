@@ -60,14 +60,14 @@ export component SettingsDialog inherits DialogSurface {
     in property <string> title;
     in property <string> icon;
     in property <string> close-label;
-    in property <bool> show-close-button: true;
     in property <bool> embedded: false;
+    in property <bool> show-close-button: !root.embedded;
     in property <int> badge-count: 0;
     in property <string> badge-label;
     in property <string> header-status;
     in property <string> action-text;
     in property <bool> action-enabled: true;
-    out property <length> content-top: 64px;
+    out property <length> content-top: root.embedded ? 58px : 64px;
     callback action();
     callback close();
     background: #f8f9fa;
@@ -75,22 +75,37 @@ export component SettingsDialog inherits DialogSurface {
     outline-color: UiSurface.edge;
     border-radius: root.embedded ? 0px : UiRadius.surface;
     TouchArea { }
+    if root.embedded: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 44px;
+        background: white;
+        SurfaceSeparator {
+            x: 0px; y: 43px; width: parent.width; height: 1px;
+            outline-color: UiSurface.separator;
+        }
+    }
     HorizontalLayout {
-        x: 24px; y: 18px; width: parent.width - 48px; height: 28px;
-        spacing: 10px;
+        x: root.embedded ? 20px : 24px;
+        y: root.embedded ? 10px : 18px;
+        width: parent.width - (root.embedded ? 40px : 48px);
+        height: root.embedded ? 24px : 28px;
+        spacing: root.embedded ? 8px : 10px;
         if root.icon != "": FlatSurface {
-            width: 28px; height: 28px;
-            background: white; outline-color: UiSurface.edge;
-            border-radius: UiRadius.control;
+            width: root.embedded ? 24px : 28px; height: root.embedded ? 24px : 28px;
+            background: root.embedded ? WorkbenchStyle.field-surface : white;
+            outline-enabled: !root.embedded;
+            outline-color: UiSurface.edge;
+            border-radius: root.embedded ? 6px : UiRadius.control;
             Text {
                 text: root.icon; font-family: "Font Awesome 6 Free"; font-weight: 900;
-                font-size: 13px; color: WorkbenchStyle.text;
+                font-size: root.embedded ? 12px : 13px; color: WorkbenchStyle.text;
                 horizontal-alignment: center; vertical-alignment: center;
                 accessible-role: none;
             }
         }
         Text {
-            text: root.title; font-size: 20px; font-weight: 700; letter-spacing: -0.2px;
+            text: root.title;
+            font-size: root.embedded ? 15px : 20px;
+            font-weight: 700; letter-spacing: -0.2px;
             color: WorkbenchStyle.text; vertical-alignment: center;
         }
         if root.badge-count > 0: Rectangle {

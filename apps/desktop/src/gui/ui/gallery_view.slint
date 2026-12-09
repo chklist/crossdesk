@@ -287,6 +287,14 @@ export component GalleryView inherits Rectangle {
         root.action-code = code; root.action-name = name; root.confirming = true;
     }
     // Swap toolbar contents in place so selection never moves the grid or pager.
+    if !root.simplified: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 48px;
+        background: white;
+        SurfaceSeparator {
+            x: 0px; y: 47px; width: parent.width; height: 1px;
+            outline-color: UiSurface.separator;
+        }
+    }
     toolbar := Rectangle {
         x: 29px; y: 12px; width: parent.width - 58px - root.view-controls-space; height: 24px;
         visible: root.focused.id == "" && !root.simplified;
@@ -566,13 +574,34 @@ export component GalleryView inherits Rectangle {
             x: mod(root.drag-target, root.columns) * root.card-width + 1px;
             y: floor(root.drag-target / root.columns) * root.card-height + 1px;
             width: root.card-width - 2px; height: root.card-height - 2px;
-            background: #76aeea26; outline-color: UiSurface.focus;
+            background: #11182714; outline-color: UiSurface.focus;
         }
-        if root.count == 0: Text {
-            text: root.simplified
-                ? GalleryStrings.texts[169]
-                : GalleryStrings.texts[170];
-            color: #808080; horizontal-alignment: center; vertical-alignment: center;
+        if root.count == 0: VerticalLayout {
+            x: (parent.width - min(320px, parent.width - 32px)) / 2;
+            y: (parent.height - self.preferred-height) / 2;
+            width: min(320px, parent.width - 32px);
+            height: self.preferred-height;
+            spacing: 12px; alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 48px; height: 48px; border-radius: 12px;
+                    background: #f3f4f6;
+                    Text {
+                        text: FontAwesomeIcons.layer-group;
+                        font-family: "Font Awesome 6 Free"; font-weight: 900;
+                        font-size: 20px; color: #6b7280;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.simplified
+                    ? GalleryStrings.texts[169]
+                    : GalleryStrings.texts[170];
+                color: #6b7280; font-size: 13px; wrap: word-wrap;
+                horizontal-alignment: center;
+            }
         }
     }
     focus-view := Rectangle {
@@ -587,16 +616,21 @@ export component GalleryView inherits Rectangle {
                 Text { x: 0px; width: parent.width; height: parent.height; text: root.focused.name; color: root.focused.online ? #303943 : DeviceCardStyle.offline-text; font-size: 12px; font-weight: 600; overflow: elide; horizontal-alignment: left; vertical-alignment: center; }
             }
             Rectangle {
-                width: min(focus-state.preferred-width + 16px, 110px); height: 22px;
-                border-radius: UiRadius.control;
-                background: root.controlling ? #eff6ff : #f3f4f6;
+                width: min(focus-state.preferred-width + 22px, 120px); height: 22px;
+                border-radius: 11px;
+                background: root.controlling ? #ecfdf5 : #f3f4f6;
+                Rectangle {
+                    x: 8px; y: 8.5px; width: 5px; height: 5px; border-radius: 2.5px;
+                    background: root.controlling ? #10b981 : #9ca3af;
+                }
                 focus-state := Text {
-                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    x: 16px; width: parent.width - 22px; height: parent.height;
                     text: root.group-controlling ? GalleryStrings.texts[171]
                         : root.controlling ? GalleryStrings.texts[172]
                         : root.focused.connected && root.focused.has-frame && !root.focused.stale
                             ? GalleryStrings.texts[173] : root.focused.status;
-                    font-size: 10px; color: root.controlling ? #1d4ed8 : #6b7280; vertical-alignment: center; overflow: elide;
+                    font-size: 10px; font-weight: 500;
+                    color: root.controlling ? #059669 : #6b7280; vertical-alignment: center; overflow: elide;
                 }
             }
             GalleryToolbarButton {
@@ -960,7 +994,7 @@ export component GalleryView inherits Rectangle {
         }
     }
     if root.importing: Rectangle {
-        background: #00000042;
+        background: #11182752;
         TouchArea {}
         FlatSurface {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 440px; height: 378px;
@@ -1017,7 +1051,7 @@ export component GalleryView inherits Rectangle {
         }
     }
     if root.confirming: Rectangle {
-        background: #00000042; TouchArea {}
+        background: #11182752; TouchArea {}
         FlatSurface {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: 360px; height: confirmation-list.height + 118px;
@@ -1025,17 +1059,17 @@ export component GalleryView inherits Rectangle {
             Text {
                 x: 20px; y: 18px; width: parent.width - 132px; height: 24px;
                 text: root.action-code == "disconnect" ? GalleryStrings.texts[96] : root.action-name;
-                color: #24272d; font-size: 16px; font-weight: 600; vertical-alignment: center;
+                color: #111111; font-size: 16px; font-weight: 600; vertical-alignment: center;
             }
             Rectangle {
                 x: parent.width - 108px; y: 20px; width: 88px; height: 22px;
-                background: #eff3f8; border-radius: UiRadius.surface;
-                Text { text: GalleryStrings.device-count(root.selected-count); color: #626e7d; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                background: #f3f4f6; border-radius: 11px;
+                Text { text: GalleryStrings.device-count(root.selected-count); color: #374151; font-size: 11px; font-weight: 500; horizontal-alignment: center; vertical-alignment: center; }
             }
             confirmation-list := FlatSurface {
                 x: 20px; y: 58px; width: parent.width - 40px;
                 height: clamp(root.selected-devices.length * 52px + 2px, 54px, 210px);
-                background: #fcfdfe; outline-color: UiSurface.edge; border-radius: UiRadius.surface; clip: true;
+                background: #f8f9fa; outline-color: UiSurface.edge; border-radius: UiRadius.surface; clip: true;
                 confirmation-scroll := ScrollView {
                     x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
                     viewport-width: self.width - 12px;

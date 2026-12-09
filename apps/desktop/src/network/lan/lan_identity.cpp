@@ -338,15 +338,15 @@ std::vector<Interface> EnumerateInterfaces(InterfaceFilter filter) {
   ULONG bytes = 16384;
   std::vector<unsigned char> buffer(bytes);
   auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+  const ULONG adapter_flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                              GAA_FLAG_SKIP_DNS_SERVER;
   ULONG code =
-      GetAdaptersAddresses(AF_UNSPEC,
-                           GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
-                               GAA_FLAG_SKIP_DNS_SERVER,
-                           nullptr, adapters, &bytes);
+      GetAdaptersAddresses(AF_UNSPEC, adapter_flags, nullptr, adapters, &bytes);
   if (code == ERROR_BUFFER_OVERFLOW) {
     buffer.resize(bytes);
     adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
-    code = GetAdaptersAddresses(AF_UNSPEC, 0, nullptr, adapters, &bytes);
+    code = GetAdaptersAddresses(AF_UNSPEC, adapter_flags, nullptr, adapters,
+                                &bytes);
   }
   if (code != NO_ERROR) return result;
   for (auto* a = adapters; a; a = a->Next) {
@@ -526,16 +526,16 @@ void Identity::Load() {
       PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr), X509_free);
   Require(VerifyLanCertificate(cert.get()),
           "LAN certificate invalid or expired");
-  auto secret = Read(private_key());
+  Secret secret{Read(private_key())};
   std::unique_ptr<BIO, decltype(&BIO_free)> key_bio(
-      BIO_new_mem_buf(secret.data(), static_cast<int>(secret.size())),
+      BIO_new_mem_buf(secret.value.data(),
+                      static_cast<int>(secret.value.size())),
       BIO_free);
   std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
       PEM_read_bio_PrivateKey(key_bio.get(), nullptr, nullptr, nullptr),
       EVP_PKEY_free);
   Require(key && X509_check_private_key(cert.get(), key.get()) == 1,
           "LAN private key does not match certificate");
-  OPENSSL_cleanse(secret.data(), secret.size());
   if (!state_["verifier"].is_null()) {
     const auto& v = state_["verifier"];
     if (v.at("version") == 1) {

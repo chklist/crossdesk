@@ -325,7 +325,14 @@ bool SharedHostIdentity::Prepare(const std::filesystem::path& trusted,
     Require(IsAdministratorProcess() || IsLocalSystemProcess(),
             "Shared machine identity requires administrator privileges");
     RequireMachineDirectory(true);
-    if (Configured()) { Snapshot(); return true; }
+    if (Configured()) {
+      try {
+        Snapshot();
+        return true;
+      } catch (const std::exception&) {
+        // Legacy v1 or incompatible snapshot: fall through to publish a fresh v2 snapshot.
+      }
+    }
     Require(!GuiPresent(), "Enable shared startup from the running GUI settings");
     HANDLE lease = Lock(L"identity-owner.lock");
     Require(lease != INVALID_HANDLE_VALUE, "Machine identity is already in use");

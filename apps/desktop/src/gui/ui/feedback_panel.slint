@@ -32,7 +32,7 @@ export component FeedbackPanel inherits SettingsDialog {
     ScrollView {
         x: 24px; y: root.content-top;
         width: parent.width - 48px + 22px;
-        height: footer.y - self.y - 16px;
+        height: (root.embedded ? parent.height - 20px : footer.y - 16px) - self.y;
         viewport-width: self.visible-width;
         viewport-height: content.preferred-height;
         horizontal-scrollbar-policy: always-off;
@@ -43,6 +43,7 @@ export component FeedbackPanel inherits SettingsDialog {
             AboutNavigationGroup {
                 AboutNavigationRow {
                     grouped: true;
+                    icon: FontAwesomeIcons.code;
                     title: FeedbackStrings.github;
                     subtitle: FeedbackStrings.github-hint;
                     external: true;
@@ -51,6 +52,7 @@ export component FeedbackPanel inherits SettingsDialog {
                 AboutRowSeparator { }
                 AboutNavigationRow {
                     grouped: true;
+                    icon: FontAwesomeIcons.folder-open;
                     title: root.exporting ? FeedbackStrings.exporting : FeedbackStrings.export;
                     subtitle: FeedbackStrings.export-hint;
                     enabled: !root.exporting;
@@ -84,6 +86,7 @@ export component FeedbackPanel inherits SettingsDialog {
         }
     }
     footer := VerticalLayout {
+        visible: !root.embedded;
         x: 24px; y: parent.height - self.height - 24px;
         width: parent.width - 48px; height: self.preferred-height;
         spacing: 16px;

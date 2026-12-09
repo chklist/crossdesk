@@ -89,6 +89,7 @@ class SessionManager {
   }
   void Configure(const std::string& address, unsigned port);
   bool password_pending() const { return reset_job_.valid(); }
+  const std::string& access_password() const { return access_password_; }
   void ResetPassword();
   void SetPassword(std::string password);
   bool listening() const { return !listeners_.empty(); }
