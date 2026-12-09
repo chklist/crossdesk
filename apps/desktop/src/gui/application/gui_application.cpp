@@ -1743,9 +1743,12 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   main->set_settings_save_error("");
   try {
     bool listen_all = true;
+#ifdef _WIN32
     if (managed_host_frontend_) {
       listen_all = local_host_status_.values.value("lan_listen_all", true);
-    } else if (lan_) {
+    } else
+#endif
+    if (lan_) {
       listen_all = lan_->identity().listen_all();
     } else {
       const auto directory = path_manager_->GetConfigPath() / "lan";
