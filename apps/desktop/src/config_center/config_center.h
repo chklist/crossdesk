@@ -34,14 +34,7 @@ class ConfigCenter {
   static constexpr int kSystemLanguageSetting = 10;
   static LANGUAGE LanguageFromSetting(long value);
   static int LanguageSettingValue(LANGUAGE language);
-  enum class CONNECTION_MODE { DEVICE_ID = 0, DIRECT_IP = 1 };
   enum class VIDEO_ENCODE_FORMAT { H264_H265 = 0, AV1 = 1 };
-  enum class TURN_MODE {
-    DISABLED = 0,
-    AUTO_UDP_TCP = 1,
-    FORCE_UDP = 2,
-    FORCE_TCP = 3
-  };
 
  public:
   enum class LoadMode { RepairFile, ReadOnly };
@@ -59,18 +52,8 @@ class ConfigCenter {
 
   // write config
   int SetLanguage(LANGUAGE language);
-  int SetConnectionMode(CONNECTION_MODE mode);
-  int SetIpDirectEnabled(bool enabled);
-  // The Windows transport host stores this even though it has no LAN listener.
-  int SetIpDirectOnly(bool enabled);
   int SetDesktopRealtimeRateControl(bool enabled);
   int SetVideoEncodeFormat(VIDEO_ENCODE_FORMAT video_encode_format);
-  int SetTurnMode(TURN_MODE turn_mode);
-  int SetForceRelay(bool force_relay);
-  int SetServerHost(const std::string& signal_server_host);
-  int SetServerPort(int signal_server_port);
-  int SetServerEndpoint(const std::string& address, int port);
-  int SetSelfHosted(bool enable_self_hosted);
 #if defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   bool MigrateAutostart();
   static bool MigrateAutostartFromFile(const std::string& config_path,
@@ -103,9 +86,6 @@ class ConfigCenter {
   // read config
 
   LANGUAGE GetLanguage() const;
-  CONNECTION_MODE GetConnectionMode() const;
-  bool IsIpDirectEnabled() const;
-  bool IsIpDirectOnly() const { return ip_direct_only_.load(); }
   VIDEO_ENCODE_FORMAT GetVideoEncodeFormat() const;
   MiniRtcVideoCodec GetPreferredVideoCodec() const;
   bool IsDesktopRealtimeRateControlEnabled() const { return desktop_realtime_rate_control_.load(); }
@@ -113,9 +93,7 @@ class ConfigCenter {
     return IsDesktopRealtimeRateControlEnabled() ? MiniRtcDesktopEncodingMode::LowLoad
                                                 : MiniRtcDesktopEncodingMode::EncoderDefault;
   }
-  TURN_MODE GetTurnMode() const;
   int GetDirectStartBitrateBps() const;
-  int GetRelayStartBitrateBps() const;
   struct StartingBitrateCorrection {
     std::string key;
     std::string entered;
@@ -123,13 +101,7 @@ class ConfigCenter {
   };
   std::vector<StartingBitrateCorrection> TakeInvalidStartingBitrates();
   bool IsReceiverPaddingProbingDisabled() const;
-  bool IsForceRelay() const;
   bool IsEnableSrtp() const;
-  std::string GetSignalServerHost() const;
-  int GetSignalServerPort() const;
-  std::string GetDefaultServerHost() const;
-  int GetDefaultSignalServerPort() const;
-  bool IsSelfHosted() const;
   bool IsEnableAutostart() const;
   bool IsEnableDaemon() const;
   bool IsEnablePrivacyScreen() const;
@@ -152,13 +124,9 @@ class ConfigCenter {
   int Load(LoadMode mode = LoadMode::RepairFile);
   int Save();
   // Only connection/admission preferences cross into the SYSTEM host profile.
-  std::string ExportSharedHostConfig(std::optional<bool> ip_only = {}) const;
-  // The protected machine snapshot is authoritative for the SYSTEM host.
-  // The caller must successfully publish it before changing live policy.
-  void UsePersistedHostIpPolicy(bool only) { ip_direct_only_ = only; }
-  int MirrorHostIpPolicy(bool only);
-  int ApplySharedHostConfig(const std::string& contents, bool* save_failed = nullptr,
-                            bool import_ip_policy = false);
+  std::string ExportSharedHostConfig() const;
+  int ApplySharedHostConfig(const std::string& contents,
+                            bool* save_failed = nullptr);
 
  private:
   int CommitIni(bool warn_only = false);
@@ -170,23 +138,12 @@ class ConfigCenter {
   const char* section_ = "Settings";
 
   LANGUAGE language_ = LANGUAGE::SYSTEM;
-  CONNECTION_MODE connection_mode_ = CONNECTION_MODE::DEVICE_ID;
-  bool enable_ip_direct_ = true;
-  std::atomic<bool> ip_direct_only_{false};
   std::atomic<bool> desktop_realtime_rate_control_{true};
   VIDEO_ENCODE_FORMAT video_encode_format_ = VIDEO_ENCODE_FORMAT::H264_H265;
-  TURN_MODE turn_mode_ = TURN_MODE::AUTO_UDP_TCP;
   static constexpr int kDefaultDirectStartBitrateBps = 2'500'000;
-  static constexpr int kDefaultRelayStartBitrateBps = 1'500'000;
   int direct_start_bitrate_bps_ = kDefaultDirectStartBitrateBps;
-  int relay_start_bitrate_bps_ = kDefaultRelayStartBitrateBps;
   static constexpr bool kDefaultDisableReceiverPaddingProbing = true;
   bool disable_receiver_padding_probing_ = kDefaultDisableReceiverPaddingProbing;
-  std::string signal_server_host_ = "";
-  std::string signal_server_host_default_ = "api.crossdesk.cn";
-  int signal_server_port_ = 0;
-  int server_port_default_ = 9099;
-  bool enable_self_hosted_ = false;
   bool enable_autostart_ = false;
   bool enable_daemon_ = false;
   std::atomic<bool> enable_privacy_screen_{false};

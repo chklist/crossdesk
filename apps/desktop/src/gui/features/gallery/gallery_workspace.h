@@ -43,32 +43,6 @@ struct Workspace {
   // Persist dialable endpoints only. Passwords and fingerprints belong to history.
   std::map<std::string, std::string> lan_endpoints;
 
-  static std::string NormalizeId(const std::string &input) {
-    std::string result;
-    for (size_t i = 0; i < input.size();) {
-      const auto ch = static_cast<unsigned char>(input[i]);
-      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
-        ++i;
-        continue;
-      }
-      if (i + 2 < input.size() && ch == 0xEF &&
-          static_cast<unsigned char>(input[i + 1]) == 0xBC &&
-          static_cast<unsigned char>(input[i + 2]) >= 0x90 &&
-          static_cast<unsigned char>(input[i + 2]) <= 0x99) {
-        result += char('0' + static_cast<unsigned char>(input[i + 2]) - 0x90);
-        i += 3;
-      } else if (input.compare(i, 3, "\xe3\x80\x80") == 0)
-        i += 3;
-      else
-        result += input[i++];
-    }
-    return result;
-  }
-  static bool ValidId(const std::string &id) {
-    return id.size() == 9 &&
-           std::all_of(id.begin(), id.end(),
-                       [](unsigned char c) { return c >= '0' && c <= '9'; });
-  }
   std::string RegisterLanEndpoint(const std::string &input) {
     const auto [address, port] = lan::ParseEndpoint(input, 52888);
     auto id = Thumbnail::LanRecordId(address, port);
@@ -76,13 +50,13 @@ struct Workspace {
     return id;
   }
   static bool ValidMemberId(const std::string &id) {
-    return ValidId(id) || Thumbnail::IsLanRecordId(id);
+    return Thumbnail::IsLanRecordId(id);
   }
   bool Contains(const std::string &id) const {
     return wall_ids_.count(id) != 0;
   }
   bool Add(const std::string &id, const std::string &group = {}) {
-    if (!ValidId(id) && !lan_endpoints.contains(id))
+    if (!lan_endpoints.contains(id))
       return false;
     const bool joined = wall_ids_.insert(id).second;
     // A device grouped earlier in history joins at the end when explicitly
@@ -390,14 +364,11 @@ struct Workspace {
       for (const auto &member : doc.at("members")) {
         const auto id = member.at("id").get<std::string>();
         loaded.AddAssignment(id, member.value("group", ""));
-        // Every saved member in the old format was already on the wall.
-        if (version == 1 && ValidId(id))
-          loaded.wall_ids_.insert(id);
       }
       if (version == 2)
         for (const auto &value : doc.at("wall_ids")) {
           const auto id = value.get<std::string>();
-          if ((ValidId(id) || loaded.lan_endpoints.contains(id)) && loaded.HasAssignments(id))
+          if (loaded.lan_endpoints.contains(id) && loaded.HasAssignments(id))
             loaded.wall_ids_.insert(id);
         }
       if (doc.contains("device_order") && doc["device_order"].is_array()) {

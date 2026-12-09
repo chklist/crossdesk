@@ -26,7 +26,6 @@
 #include "common/task_queue_lock_free.h"
 #include "config_center.h"
 #include "path_manager.h"
-#include "runtime/device_presence_cache.h"
 #include "runtime/preview_subscriptions.h"
 #include "runtime/remote_session.h"
 #include "runtime/session_lifecycle.h"
@@ -62,21 +61,11 @@ struct RecentConnectionsState {
   std::shared_ptr<Thumbnail> thumbnail_;
   std::vector<std::pair<std::string, Thumbnail::RecentConnection>>
       recent_connections_;
-  std::vector<std::string> recent_connection_ids_;
-  std::vector<std::string> gallery_presence_ids_;
   uint32_t recent_connection_image_save_time_ = 0;
-  DevicePresenceCache device_presence_cache_;
-  std::atomic<bool> need_to_send_recent_connections_{true};
-  std::chrono::steady_clock::time_point next_presence_refresh_at_{};
-  std::chrono::steady_clock::time_point last_presence_request_attempt_at_{};
 };
 
 struct PeerState {
-  MiniRtcSignalStatus signal_status_ = MiniRtcSignalStatus::MiniRtcSignalClosed;
-  std::string signal_status_str_;
-  std::atomic<bool> signal_connected_{false};
   MiniRtcPeerPtr *peer_ = nullptr;
-  MiniRtcPeerPtr *peer_reserved_ = nullptr;
   std::string video_primary_label_ = "primary_display";
   std::string video_secondary_label_ = "secondary_display";
   std::string audio_label_ = "audio";
@@ -88,8 +77,9 @@ struct PeerState {
   std::string file_label_ = kFileStream;
   std::string file_feedback_label_ = kFileFeedbackStream;
   std::string clipboard_label_ = kClipboardStream;
-  MiniRtcParams params_{};
   MiniRtcVideoCodec preferred_video_codec_ = MiniRtcVideoCodec::H265;
+  MiniRtcDesktopEncodingMode desktop_encoding_mode_ =
+      MiniRtcDesktopEncodingMode::EncoderDefault;
 };
 
 // OS-specific service and permission state is kept separate from transport
@@ -147,50 +137,18 @@ struct PlatformIntegrationState {
 };
 
 struct UserSettingsState {
-  char client_id_[10] = "";
-  char client_id_with_password_[17] = "";
-  char password_saved_[7] = "";
-  char self_hosted_id_[17] = "";
-  char self_hosted_user_id_[17] = "";
-  char connection_login_identity_[17] = "";
   int language_button_value_ = 0;
   int video_encode_format_button_value_ = 0;
-  char signal_server_ip_[256] = "api.crossdesk.cn";
-  char signal_server_port_[6] = "9099";
-  bool enable_self_hosted_ = false;
   int language_button_value_last_ = 0;
   int video_encode_format_button_value_last_ = 0;
-  bool enable_self_hosted_last_ = false;
   bool enable_autostart_ = false;
   bool enable_autostart_last_ = false;
   bool enable_daemon_ = false;
   bool enable_daemon_last_ = false;
   char file_transfer_save_path_buf_[512] = "";
   std::string file_transfer_save_path_last_;
-  char signal_server_ip_self_[256] = "";
-  char signal_server_port_self_[6] = "";
   std::string selected_current_file_path_;
   bool show_file_browser_ = true;
-};
-
-struct PasswordChangeState {
-  enum class CredentialRecoveryAction {
-    Idle, RetryActive, PromotePending, ClearPending, ResumePending
-  };
-  std::mutex password_change_mutex_;
-  uint64_t next_password_change_request_id_ = 0;
-  bool password_change_pending_ = false;
-  bool password_change_result_ready_ = false;
-  bool password_change_succeeded_ = false;
-  bool password_change_result_uncertain_ = false;
-  bool password_change_recovery_ = false;
-  std::chrono::steady_clock::time_point password_change_requested_at_;
-  std::string pending_password_change_request_id_;
-  std::string pending_local_password_;
-  std::string password_change_error_;
-  bool credential_recovery_in_progress_ = false;
-  bool credential_recovery_attempt_pending_ = false;
-  CredentialRecoveryAction credential_recovery_action_ = CredentialRecoveryAction::Idle;
 };
 
 struct ConnectionState {
@@ -200,14 +158,7 @@ struct ConnectionState {
   std::shared_mutex remote_sessions_mutex_;
   TaskQueueLockFree session_cleanup_queue_;
   std::unordered_map<std::string, std::future<void>> session_cleanup_tasks_;
-  std::shared_future<void> connection_peer_cleanup_;
   std::unordered_map<std::string, std::future<void>> controller_cleanup_tasks_;
-  struct PendingReconnect {
-    std::string password;
-    bool remember_password = false;
-    bool background = false;
-  };
-  std::unordered_map<std::string, PendingReconnect> pending_reconnects_;
 
   std::shared_mutex connection_status_mutex_;
   std::unordered_map<std::string, MiniRtcConnectionStatus> connection_status_;
@@ -230,14 +181,6 @@ struct ConnectionState {
   std::unordered_map<std::string, std::chrono::steady_clock::time_point>
       last_remote_pointer_input_time_;
   std::string selected_server_remote_id_;
-  std::mutex pending_presence_probe_mutex_;
-  bool pending_presence_probe_ = false;
-  bool pending_presence_result_ready_ = false;
-  bool pending_presence_online_ = false;
-  std::chrono::steady_clock::time_point pending_presence_probe_started_at_;
-  std::string pending_presence_remote_id_;
-  std::string pending_presence_password_;
-  bool pending_presence_remember_password_ = false;
 };
 
 struct RuntimeState : InfrastructureState,
@@ -245,7 +188,6 @@ struct RuntimeState : InfrastructureState,
                       PeerState,
                       PlatformIntegrationState,
                       UserSettingsState,
-                      PasswordChangeState,
                       ConnectionState {};
 
 } // namespace crossdesk::gui_detail

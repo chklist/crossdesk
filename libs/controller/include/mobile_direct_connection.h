@@ -22,6 +22,10 @@ class DirectConnection {
   DirectConnection();
   ~DirectConnection();
   static std::string Endpoint(const std::string& input);
+  static std::string DialTarget(const std::string& input,
+                                unsigned default_port = 52888);
+  static bool ValidPassword(const std::string& password);
+  static bool ValidFingerprint(const std::string& value);
   static bool IsDomain(const std::string& input);
   using Notify =
       std::function<void(MiniRtcConnectionStatus, const std::string&)>;

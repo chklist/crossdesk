@@ -98,7 +98,7 @@ export component GalleryMenuButton inherits Rectangle {
                 x: parent.width / 2 - 6px + dot * 5px;
                 y: (parent.height - self.height) / 2;
                 width: 2px; height: 2px; border-radius: 1px;
-                background: #35445e;
+                background: #374151;
             }
             more-touch := TouchArea {
                 enabled: root.enabled;
@@ -127,14 +127,14 @@ export component GalleryMenuButton inherits Rectangle {
                 for item[index] in root.items: Rectangle {
                     private property <bool> destructive: index == root.destructive-index;
                     private property <bool> has-icon: index < root.item-icons.length && root.item-icons[index] != "";
-                    private property <color> foreground: !item.enabled ? #92979f : self.destructive ? #c43c43 : #30343b;
+                    private property <color> foreground: !item.enabled ? #9ca3af : self.destructive ? #dc2626 : #111111;
                     x: root.menu-padding;
                     y: root.menu-padding + index * root.row-height
                         + (root.destructive-index > 0 && index >= root.destructive-index ? root.divider-spacing : 0px);
                     width: parent.width - root.menu-padding * 2; height: root.row-height;
                     border-radius: UiRadius.control;
                     background: item.enabled && index == root.current-index
-                        ? (self.destructive ? (item-touch.pressed ? #f6babb : #fbe0e0)
+                        ? (self.destructive ? (item-touch.pressed ? #fee2e2 : #fef2f2)
                             : item-touch.pressed ? ControlStyle.pressed : ControlStyle.hover) : transparent;
                     accessible-role: button; accessible-label: item.label; accessible-enabled: item.enabled;
                     accessible-action-default => { root.choose(index); }

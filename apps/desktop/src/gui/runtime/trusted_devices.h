@@ -25,7 +25,10 @@ class TrustedDevices {
  public:
   struct Device {
     std::string public_key, name, device_id;
-    bool operator==(const Device&) const = default;
+    bool operator==(const Device& other) const {
+      return public_key == other.public_key && name == other.name &&
+             device_id == other.device_id;
+    }
   };
   enum class ProofFailure {
     None,

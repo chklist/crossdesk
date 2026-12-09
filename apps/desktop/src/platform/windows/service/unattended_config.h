@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "unattended_security.h"
 
@@ -30,7 +31,8 @@ bool RepairUnattendedDirectory(bool create, std::string* error = nullptr,
 // SYSTEM repairs the unattended root ACL before starting or migrating hosts.
 bool PrepareUnattendedDirectoryForService(std::string* error = nullptr,
                                           bool* repaired = nullptr);
-bool WriteUnattendedStatus(const std::string& identity, bool online,
+bool WriteUnattendedStatus(const std::vector<std::string>& endpoints,
+                           const std::string& password, bool listening,
                            DWORD session_id, std::string* diagnostic = nullptr);
 std::string ReadUnattendedStatus();
 std::string ReadUnattendedHostPresence();

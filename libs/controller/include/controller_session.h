@@ -7,10 +7,13 @@
 #ifndef _CONTROLLER_SESSION_H_
 #define _CONTROLLER_SESSION_H_
 
+#include <atomic>
 #include <chrono>
 #include <controller_files.h>
 #include <deque>
+#include <memory>
 #include <minirtc.h>
+#include <mobile_direct_connection.h>
 #include <mutex>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -54,8 +57,8 @@ private:
   uint64_t generation_ = 0, received_ = 0, dropped_ = 0, invalid_ = 0;
 };
 struct SessionOptions {
-  std::string host = "api.crossdesk.cn", log_directory;
-  int port = 9099, display = 0, fps = 8;
+  std::string log_directory, expected_key;
+  int port = 52888, display = 0, fps = 8;
   int preview_width = 1920, preview_height = 1080;
   int quality = 2, max_bitrate_bps = 6000000;
   bool hardware_acceleration = false;
@@ -67,7 +70,7 @@ class ControllerSession {
 public:
   ControllerSession() = default;
   ~ControllerSession();
-  void Connect(SessionOptions options, std::string device,
+  void Connect(SessionOptions options, std::string endpoint,
                std::string password);
   void Tick();
   void Disconnect();
@@ -117,7 +120,6 @@ private:
   bool Send(const char *stream, const std::string &payload);
   bool SendInput(const char *stream, const RemoteAction &action);
   void Preview();
-  static void Signal(MiniRtcSignalStatus, const char *, size_t, void *);
   static void Connection(MiniRtcConnectionStatus, const char *, size_t, void *);
   static void Data(const char *, size_t, const char *, size_t, const char *,
                    size_t, void *);
@@ -132,7 +134,9 @@ private:
                       void *);
   SessionOptions options_;
   MiniRtcPeerPtr *peer_ = nullptr;
-  std::string state_ = "idle", error_, device_, password_, client_id_;
+  std::shared_ptr<mobile_controller::DirectConnection> direct_;
+  std::string state_ = "idle", error_, endpoint_, password_, client_id_,
+      remote_fingerprint_;
   nlohmann::json remote_capabilities_ = nlohmann::json::object();
   uint64_t remote_sequence_ = 0, capability_request_ = 0;
   std::map<uint64_t, nlohmann::json> remote_results_;

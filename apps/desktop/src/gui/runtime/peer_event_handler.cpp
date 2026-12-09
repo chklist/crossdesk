@@ -26,9 +26,6 @@
 #include "rendering/video_frame_diagnostics.h"
 #include "runtime/gui_runtime.h"
 #include "screen_capturer.h"
-#if defined(__linux__) && !defined(__OHOS__)
-#include "platform/linux/headless/headless_console.h"
-#endif
 
 #if _WIN32
 #include "interactive_state.h"
@@ -62,13 +59,10 @@ std::string PeerEventHandler::WireId(const std::string& key) const {
   return key;
 }
 
-std::string PeerEventHandler::HistoryControllerId(const std::string& remote_id) const {
-  if (IsDirect()) {
-    const auto session = direct_.lock();
-    if (!session || !session->channel || !lan::IsIpAddress(session->channel->remote_address)) return {};
-    return lan::NormalizeAddress(session->channel->remote_address);
-  }
-  return Thumbnail::IncomingCloudControllerId(remote_id);
+std::string PeerEventHandler::HistoryControllerId(const std::string& /*remote_id*/) const {
+  const auto session = direct_.lock();
+  if (!session || !session->channel || !lan::IsIpAddress(session->channel->remote_address)) return {};
+  return lan::NormalizeAddress(session->channel->remote_address);
 }
 
 void PeerEventHandler::RecordIncomingConnection(const std::string& remote_id, int64_t connected_at) {
@@ -77,8 +71,8 @@ void PeerEventHandler::RecordIncomingConnection(const std::string& remote_id, in
   if (history.store) return;  // Already admitted, including a resumed Windows mirror.
   auto& record = history.record;
   record.controller_id = HistoryControllerId(remote_id);
-  record.incoming_lan = IsDirect();
-  record.remote_id = Thumbnail::IncomingRecordId(record.controller_id, record.incoming_lan);
+  record.incoming_lan = true;
+  record.remote_id = Thumbnail::IncomingRecordId(record.controller_id);
   if (record.remote_id.empty()) return;
   record.connected_at = connected_at;
   history.store = incoming_history_;
@@ -87,242 +81,14 @@ void PeerEventHandler::RecordIncomingConnection(const std::string& remote_id, in
 }
 
 bool PeerEventHandler::DataAllowed() const {
-  if (!direct_bound_) return !owner_.config_center_->IsIpDirectOnly();
+  if (!direct_bound_) return owner_.managed_host_frontend_;
   auto session = direct_.lock();
   return session && session->authorized && !session->closing;
-}
-
-void PeerEventHandler::SendClientInfo(MiniRtcPeerPtr* peer,
-                                      const std::string& client_id) {
-  if (!peer) {
-    return;
-  }
-
-  const nlohmann::json message = {{"type", "client_info"},
-                                  {"version", CROSSDESK_VERSION},
-                                  {"platform", HostPlatformName(kClientPlatform)}};
-  const std::string payload = message.dump();
-  if (PeerSendSignalMessage(peer, payload.data(), payload.size()) != 0) {
-    LOG_WARN("Failed to report client information");
-  }
 }
 
 PeerEventHandler::PeerEventHandler(GuiRuntime& owner, std::shared_ptr<Thumbnail> incoming_history)
     : owner_(owner), incoming_history_(std::move(incoming_history)) {
   owner_.transfers_.Connected(this, "");
-}
-
-int PeerEventHandler::OnSignalExchange(MiniRtcSignalExchangeStage stage, const char* message,
-    size_t size, char* response, size_t capacity, void* user_data) {
-  auto* handler = static_cast<PeerEventHandler*>(user_data);
-  if (!handler || !message) return -1;
-  auto callback = handler->EnterCallback();
-  if (!callback || handler->owner_.config_center_->IsIpDirectOnly()) return -1;
-  if (stage == MiniRtcSignalExchangeStage::IncomingMessage &&
-      !handler->device_login_.Pending()) return 0;
-  try {
-    return handler->device_login_.Exchange(stage,
-        nlohmann::json::parse(message, message + size),
-        handler->owner_.trusted_devices_.get(), response, capacity);
-  } catch (const std::exception&) {
-    LOG_ERROR("Device login protocol or identity unavailable");
-    return -1;
-  }
-}
-
-void PeerEventHandler::OnSignalMessage(const char* message, size_t size,
-                                       void* user_data) {
-  auto* handler = static_cast<PeerEventHandler*>(user_data);
-  if (!handler) return;
-  auto callback = handler->EnterCallback();
-  if (!callback) return;
-  GuiRuntime* runtime = &handler->owner_;
-  if (runtime->config_center_->IsIpDirectOnly() || !message || size == 0) {
-    return;
-  }
-  std::string s(message, size);
-  auto j = nlohmann::json::parse(s, nullptr, false);
-  if (j.is_discarded() || !j.contains("type") || !j["type"].is_string()) {
-    return;
-  }
-  std::string type = j["type"].get<std::string>();
-#ifdef _WIN32
-  if (runtime->unattended_host_ && runtime->local_host_ &&
-      (type == "presence" || type == "presence_update" ||
-       type == "announcements" || type == "announcements_changed"))
-    runtime->local_host_->Send({{"op", "signal"}, {"message", s}});
-#endif
-  if (type == "join_delivery") {
-    const auto props = runtime->FindRemoteSession(j.value("transmission_id", ""));
-    if (props && !props->closing_) props->connection_auth_.Delivery(j.value("status", "") == "received");
-    return;
-  }
-  if (type == "user_join_transmission" && j.contains("status") &&
-      j["status"] == "failed" && j.contains("transmission_id") &&
-      j["transmission_id"].is_string()) {
-    const auto props = runtime->FindRemoteSession(j["transmission_id"].get<std::string>());
-    if (props && !props->closing_) props->connection_auth_.Rejected(j);
-  } else if (type == "announcements_changed") {
-    runtime->announcements_.Refresh(j.contains("reset_pages") && j["reset_pages"] == true);
-  } else if (type == "announcements") {
-    runtime->announcements_.Receive(j);
-  } else if (type == "presence") {
-    if (j.contains("devices") && j["devices"].is_array()) {
-      for (auto& dev : j["devices"]) {
-        if (!dev.is_object()) {
-          continue;
-        }
-        if (!dev.contains("id") || !dev["id"].is_string()) {
-          continue;
-        }
-        if (!dev.contains("online") || !dev["online"].is_boolean()) {
-          continue;
-        }
-        std::string id = dev["id"].get<std::string>();
-        bool online = dev["online"].get<bool>();
-        runtime->device_presence_cache_.SetOnline(id, online);
-        {
-          std::lock_guard<std::mutex> lock(
-              runtime->pending_presence_probe_mutex_);
-          if (runtime->pending_presence_probe_ &&
-              runtime->pending_presence_remote_id_ == id) {
-            runtime->pending_presence_result_ready_ = true;
-            runtime->pending_presence_online_ = online;
-          }
-        }
-      }
-    }
-  } else if (type == "presence_update") {
-    if (j.contains("id") && j["id"].is_string() && j.contains("online") &&
-        j["online"].is_boolean()) {
-      std::string id = j["id"].get<std::string>();
-      bool online = j["online"].get<bool>();
-      if (!id.empty()) {
-        runtime->device_presence_cache_.SetOnline(id, online);
-        {
-          std::lock_guard<std::mutex> lock(
-              runtime->pending_presence_probe_mutex_);
-          if (runtime->pending_presence_probe_ &&
-              runtime->pending_presence_remote_id_ == id) {
-            runtime->pending_presence_result_ready_ = true;
-            runtime->pending_presence_online_ = online;
-          }
-        }
-      }
-    }
-  } else if (type == "change_password") {
-    std::lock_guard<std::mutex> lock(runtime->password_change_mutex_);
-    if (!runtime->password_change_pending_) {
-      LOG_WARN("Ignore unexpected password change response");
-      return;
-    }
-
-    if (!j.contains("request_id") || !j["request_id"].is_string() ||
-        j["request_id"].get<std::string>() !=
-            runtime->pending_password_change_request_id_) {
-      LOG_WARN("Ignore password change response with unexpected request id");
-      return;
-    }
-
-    if (j.contains("user_id") && j["user_id"].is_string()) {
-      const std::string response_user_id = j["user_id"].get<std::string>();
-      if (!response_user_id.empty() &&
-          response_user_id != runtime->client_id_) {
-        LOG_WARN("Ignore password change response for unexpected device");
-        return;
-      }
-    }
-
-    runtime->password_change_succeeded_ =
-        j.contains("status") && j["status"].is_string() &&
-        j["status"].get<std::string>() == "success";
-    runtime->password_change_error_ =
-        j.contains("reason") && j["reason"].is_string()
-            ? j["reason"].get<std::string>()
-            : "Password change failed";
-    // A rejected replay cannot tell us whether the original request committed.
-    runtime->password_change_result_uncertain_ = runtime->password_change_recovery_ &&
-                                                !runtime->password_change_succeeded_;
-    runtime->password_change_result_ready_ = true;
-  }
-}
-
-void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* user_id,
-                                      size_t user_id_size, void* user_data) {
-  using RecoveryAction = GuiRuntime::CredentialRecoveryAction;
-  auto* handler = static_cast<PeerEventHandler*>(user_data);
-  if (!handler) return;
-  auto callback = handler->EnterCallback();
-  if (!callback) return;
-  GuiRuntime* runtime = &handler->owner_;
-  if (runtime->config_center_->IsIpDirectOnly()) return;
-
-  std::string client_id(user_id, user_id_size);
-  if (client_id == runtime->client_id_) {
-    runtime->announcements_.SetConnected(status == MiniRtcSignalStatus::MiniRtcSignalConnected);
-    runtime->signal_status_ = status;
-    runtime->device_presence_cache_.SetSignalConnected(
-        status == MiniRtcSignalStatus::MiniRtcSignalConnected);
-    if (MiniRtcSignalStatus::MiniRtcSignalConnecting == status) {
-      runtime->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalConnected == status) {
-      runtime->signal_connected_ = true;
-      runtime->need_to_send_recent_connections_ = true;
-      LOG_INFO("Connected to signal server");
-      SendClientInfo(runtime->peer_, client_id);
-      std::lock_guard<std::mutex> lock(runtime->password_change_mutex_);
-      if (runtime->credential_recovery_in_progress_) {
-        if (!handler->device_login_.UsedPassword()) {
-          runtime->credential_recovery_action_ = RecoveryAction::ResumePending;
-        } else if (runtime->credential_recovery_attempt_pending_) {
-          runtime->credential_recovery_action_ = RecoveryAction::PromotePending;
-        } else {
-          runtime->credential_recovery_action_ = RecoveryAction::ClearPending;
-        }
-      }
-    } else if (MiniRtcSignalStatus::MiniRtcSignalFailed == status) {
-      runtime->signal_connected_ = false;
-      std::lock_guard<std::mutex> lock(runtime->password_change_mutex_);
-      if (runtime->credential_recovery_in_progress_ &&
-          runtime->credential_recovery_attempt_pending_) {
-        runtime->credential_recovery_action_ = RecoveryAction::RetryActive;
-      }
-    } else if (MiniRtcSignalStatus::MiniRtcSignalClosed == status) {
-      runtime->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalReconnecting == status) {
-      runtime->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalServerClosed == status) {
-      runtime->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalTlsCertError == status) {
-      runtime->signal_connected_ = false;
-    }
-  } else {
-    if (client_id.rfind("C-", 0) != 0) {
-      return;
-    }
-
-    std::string remote_id(client_id.begin() + 2, client_id.end());
-    auto props = runtime->FindRemoteSession(remote_id);
-    if (!props) return;
-    props->signal_status_ = status;
-    if (MiniRtcSignalStatus::MiniRtcSignalConnecting == status) {
-      props->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalConnected == status) {
-      props->signal_connected_ = true;
-      LOG_INFO("Connected to signal server");
-      SendClientInfo(props->peer_, client_id);
-    } else if (MiniRtcSignalStatus::MiniRtcSignalFailed == status) {
-      props->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalClosed == status) {
-      props->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalReconnecting == status) {
-      props->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalServerClosed == status) {
-      props->signal_connected_ = false;
-    } else if (MiniRtcSignalStatus::MiniRtcSignalTlsCertError == status) {
-      props->signal_connected_ = false;
-    }
-  }
 }
 
 void PeerEventHandler::OnConnectionStatus(MiniRtcConnectionStatus status,
@@ -366,7 +132,6 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
     }
   }
 
-  if (!handler->IsDirect() && !disconnected && runtime->config_center_->IsIpDirectOnly()) return;
   if (!props) {
     if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
       if (!runtime->BeginControllerTrust(remote_id, handler)) return;
@@ -446,7 +211,6 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
           props->remote_app_version_.clear();
           props->remote_platform_ = HostPlatform::Unknown;
           props->modifier_swap_ = {};
-          props->remote_update_dismissed_ = false;
         }
         props->net_traffic_stats_.Reset();
         props->received_video_stats_.Reset();
@@ -552,7 +316,6 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
     }
     {
       std::unique_lock lock(runtime->connection_status_mutex_);
-      if (!handler->IsDirect() && runtime->config_center_->IsIpDirectOnly()) return;
       if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
         const auto previous = runtime->connection_status_.find(remote_id);
         if (previous == runtime->connection_status_.end() || previous->second != status) {
@@ -596,7 +359,7 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
 }
 
 void PeerEventHandler::OnNetStatusReport(
-    const char* client_id, size_t client_id_size, MiniRtcTraversalMode mode,
+    const char* /*client_id*/, size_t /*client_id_size*/, MiniRtcTraversalMode mode,
     const MiniRtcNetTrafficStats* net_traffic_stats, const char* user_id,
     const size_t user_id_size, void* user_data) {
   auto* handler = static_cast<PeerEventHandler*>(user_data);
@@ -604,59 +367,6 @@ void PeerEventHandler::OnNetStatusReport(
   auto callback = handler->EnterCallback();
   if (!callback) return;
   GuiRuntime* runtime = &handler->owner_;
-
-  if (!handler->IsDirect() && runtime->config_center_->IsIpDirectOnly()) return;
-
-  if (const char* at_pos = handler->IsDirect() ? nullptr : strchr(client_id, '@');
-      at_pos && strchr(user_id, '-') == nullptr) {
-    const std::string id(client_id, at_pos - client_id);
-    const std::string password(at_pos + 1);
-
-    bool is_self_hosted = runtime->config_center_->IsSelfHosted();
-
-    if (is_self_hosted) {
-      memset(&runtime->client_id_, 0, sizeof(runtime->client_id_));
-      strncpy(runtime->client_id_, id.c_str(), sizeof(runtime->client_id_) - 1);
-      runtime->client_id_[sizeof(runtime->client_id_) - 1] = '\0';
-
-      memset(&runtime->password_saved_, 0, sizeof(runtime->password_saved_));
-      strncpy(runtime->password_saved_, password.c_str(),
-              sizeof(runtime->password_saved_) - 1);
-      runtime->password_saved_[sizeof(runtime->password_saved_) - 1] = '\0';
-
-      memset(&runtime->self_hosted_id_, 0, sizeof(runtime->self_hosted_id_));
-      strncpy(runtime->self_hosted_id_, client_id,
-              sizeof(runtime->self_hosted_id_) - 1);
-      runtime->self_hosted_id_[sizeof(runtime->self_hosted_id_) - 1] = '\0';
-
-      LOG_DEBUG("Use self-hosted client id [{}] and save to cache file", id);
-
-      runtime->settings_.PersistSelfHostedIdentity(client_id);
-    } else {
-      memset(&runtime->client_id_, 0, sizeof(runtime->client_id_));
-      strncpy(runtime->client_id_, id.c_str(), sizeof(runtime->client_id_) - 1);
-      runtime->client_id_[sizeof(runtime->client_id_) - 1] = '\0';
-
-      memset(&runtime->password_saved_, 0, sizeof(runtime->password_saved_));
-      strncpy(runtime->password_saved_, password.c_str(),
-              sizeof(runtime->password_saved_) - 1);
-      runtime->password_saved_[sizeof(runtime->password_saved_) - 1] = '\0';
-
-      memset(&runtime->client_id_with_password_, 0,
-             sizeof(runtime->client_id_with_password_));
-      strncpy(runtime->client_id_with_password_, client_id,
-              sizeof(runtime->client_id_with_password_) - 1);
-      runtime
-          ->client_id_with_password_[sizeof(runtime->client_id_with_password_) -
-                                     1] = '\0';
-
-      LOG_DEBUG("Use client id [{}] and save id into cache file", id);
-      runtime->settings_.Save();
-    }
-#if defined(__linux__) && !defined(__OHOS__)
-    HeadlessConsole::Instance().SetIdentity(id + "@" + password);
-#endif
-  }
 
   std::string remote_id = handler->ConnectionKey(user_id, user_id_size);
   auto props = runtime->FindRemoteSession(remote_id);
@@ -692,10 +402,7 @@ void PeerEventHandler::OnNetStatusReport(
     return;
   }
 
-  // only display client side net status if connected to itself
-  if (!(runtime->peer_reserved_ && !strstr(client_id, "C-"))) {
-    props->net_traffic_stats_.Store(*net_traffic_stats);
-  }
+  props->net_traffic_stats_.Store(*net_traffic_stats);
 }
 std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
     const std::vector<DisplayResolutionPreference>& preferences) {

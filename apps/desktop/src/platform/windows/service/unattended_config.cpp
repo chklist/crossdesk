@@ -112,7 +112,8 @@ bool PrepareUnattendedDirectoryForService(std::string* error, bool* repaired) {
                                                    error, repaired);
 }
 
-bool WriteUnattendedStatus(const std::string& identity, bool online,
+bool WriteUnattendedStatus(const std::vector<std::string>& endpoints,
+                           const std::string& password, bool listening,
                            DWORD session_id, std::string* diagnostic) {
   if (diagnostic) diagnostic->clear();
   const auto root = UnattendedDataPath();
@@ -120,17 +121,15 @@ bool WriteUnattendedStatus(const std::string& identity, bool online,
   if (IsLocalSystemProcess() &&
       !unattended_detail::PreparePrivateDirectory(root, false) &&
       !unattended_detail::RepairPrivateDirectory(root, false, diagnostic)) return false;
-  const auto separator = identity.find('@');
   nlohmann::json status = {
-      {"online", online},
+      {"online", listening},
+      {"listening", listening},
       {"mode", "service"},
       {"process_id", GetCurrentProcessId()},
       {"session_id", session_id},
       {"updated_at", std::time(nullptr)},
-      {"device_id",
-       separator == std::string::npos ? "" : identity.substr(0, separator)},
-      {"password",
-       separator == std::string::npos ? "" : identity.substr(separator + 1)}};
+      {"endpoints", endpoints},
+      {"password", password}};
   if (unattended_detail::WritePrivateMachineFile(root, root / L"status.json", status.dump(),
                                                 unattended_detail::FileDurability::Buffered))
     return true;

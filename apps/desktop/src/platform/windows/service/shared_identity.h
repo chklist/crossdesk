@@ -24,12 +24,13 @@ class SharedHostIdentity {
   ~SharedHostIdentity();
   static bool Configured();
   static bool GuiPresent();
-  static bool Prepare(const std::filesystem::path& cache,
-                      const std::filesystem::path& trusted_devices,
+  static bool Prepare(const std::filesystem::path& trusted_devices,
+                      const std::filesystem::path& lan,
                       const std::string& host_config, std::string& error);
   static std::unique_ptr<SharedHostIdentity> AttachGui(
       const std::filesystem::path& cache,
-      const std::filesystem::path& trusted_devices, bool import_existing,
+      const std::filesystem::path& trusted_devices,
+      const std::filesystem::path& lan, bool import_existing,
       std::string& error, bool& retryable);
   static std::unique_ptr<SharedHostIdentity> AcquireHost(std::string& error);
 
@@ -37,12 +38,13 @@ class SharedHostIdentity {
   const std::string& HostConfig() const { return host_config_; }
   const std::filesystem::path& CachePath() const { return cache_; }
   const std::filesystem::path& TrustedDevicesPath() const { return trusted_; }
+  const std::filesystem::path& LanPath() const { return lan_; }
 
  private:
   SharedHostIdentity(std::filesystem::path cache, std::filesystem::path trusted,
-                     HANDLE lease, bool gui);
+                     std::filesystem::path lan, HANDLE lease, bool gui);
   void Import();
-  std::filesystem::path cache_, trusted_;
+  std::filesystem::path cache_, trusted_, lan_;
   HANDLE lease_ = INVALID_HANDLE_VALUE;
   bool gui_ = false;
   std::string host_config_;

@@ -96,17 +96,11 @@ int main() {
   ok &= ExpectContains("main_window.slint", main_window,
                        "in property <bool> connection-dialog-open: false;");
   ok &= ExpectContains("main_window.slint", main_window,
-                       "text: root.prompt-status-text;");
-  ok &= ExpectContains("gui_application.cpp", gui_application,
-                       "case MiniRtcConnectionStatus::MiniRtcConnectionRemoteUnavailable:");
-  ok &= ExpectContains("gui_application.cpp", gui_application,
-                       "return localization::device_offline[language];");
-  ok &= ExpectContains("runtime_state.h", runtime_state_h,
-                       "pending_presence_probe_started_at_");
-  ok &= ExpectContains("connection_runtime.cpp", connection_runtime_cpp,
-                       "HandlePresenceProbeTimeout");
-  ok &= ExpectContains("connection_runtime.cpp", connection_runtime_cpp,
-                       "kPresenceProbeTimeout");
+                       ": root.prompt-status-text;");
+  ok &= ExpectNotContains("runtime_state.h", runtime_state_h,
+                          "pending_presence_probe_started_at_");
+  ok &= ExpectNotContains("connection_runtime.cpp", connection_runtime_cpp,
+                          "HandlePresenceProbeTimeout");
   ok &= ExpectNotContains("remote_session.h", remote_session_h,
                           "connection_attempt_started_at_");
   ok &= ExpectNotContains("remote_session.h", remote_session_h,

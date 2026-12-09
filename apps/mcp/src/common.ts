@@ -62,6 +62,18 @@ export const host = z
   .min(1)
   .max(253)
   .regex(/^[a-zA-Z0-9.:-]+$/);
+export const endpoint = z
+  .string()
+  .trim()
+  .min(1)
+  .max(260)
+  .refine((value) => !/[\s\0\r\n/@?#\\]/.test(value));
+export const fingerprint = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[0-9a-fA-F:]+$/);
 export const point = z.strictObject({
   x: z.number().finite().min(0).max(8192),
   y: z.number().finite().min(0).max(8192),
@@ -180,10 +192,7 @@ export const screenshot = z.strictObject({
 });
 export const uiConnect = z.strictObject({
   device_alias: alias.optional(),
-  device_id: z
-    .string()
-    .regex(/^\d{9}$/)
-    .optional(),
+  endpoint: endpoint.optional(),
   label: alias.optional(),
   password: z
     .string()
@@ -192,8 +201,8 @@ export const uiConnect = z.strictObject({
     .optional(),
   mode: mode.default("observe"),
   display_index: z.int().min(0).max(63).default(0),
-  server: host.optional(),
   port: z.int().min(1).max(65535).optional(),
+  fingerprint: fingerprint.optional(),
   save_device: z.boolean().default(false),
   remember_password: z.boolean().default(false),
   unlock_password: unlockPassword.optional(),

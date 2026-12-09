@@ -16,7 +16,6 @@
 
 #include "minirtc.h"
 #include "runtime/session_lifecycle.h"
-#include "runtime/device_login.h"
 
 namespace crossdesk {
 
@@ -38,7 +37,6 @@ public:
   std::string ConnectionKey(const char* id, size_t size) const;
   std::string WireId(const std::string& key) const;
   bool DataAllowed() const;
-  DeviceLogin& Login() { return device_login_; }
   bool IsDirect() const { return direct_bound_; }
   void SetDirectPeer(MiniRtcPeerPtr* peer) { direct_peer_ = peer; }
   MiniRtcPeerPtr* DirectPeer() const { return direct_peer_; }
@@ -65,13 +63,6 @@ public:
                                   const char *user_id, size_t user_id_size,
                                   const char *src_id, size_t src_id_size,
                                   void *user_data);
-  static void OnSignalStatus(MiniRtcSignalStatus status, const char *user_id,
-                             size_t user_id_size, void *user_data);
-  static void OnSignalMessage(const char *message, size_t size,
-                              void *user_data);
-  static int OnSignalExchange(MiniRtcSignalExchangeStage stage, const char* message,
-                              size_t size, char* response, size_t capacity,
-                              void* user_data);
   static void OnConnectionStatus(MiniRtcConnectionStatus status, const char *user_id,
                                  size_t user_id_size, void *user_data);
   static void OnNetStatusReport(const char *client_id, size_t client_id_size,
@@ -85,7 +76,6 @@ private:
                                        size_t size, void* context, int64_t connected_at = 0);
   std::string HistoryControllerId(const std::string& remote_id) const;
   void RecordIncomingConnection(const std::string& remote_id, int64_t connected_at);
-  static void SendClientInfo(MiniRtcPeerPtr* peer, const std::string& client_id);
   bool QueueEarlyData(const char* data, size_t size, const char* label,
                       size_t label_size);
   std::weak_ptr<lan::Session> direct_;
@@ -97,7 +87,6 @@ private:
 
   GuiRuntime& owner_;
   const std::shared_ptr<Thumbnail> incoming_history_;
-  DeviceLogin device_login_;
   gui_detail::SessionCallbackGate callbacks_;
 };
 

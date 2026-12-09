@@ -2,7 +2,7 @@ import { SurfaceSeparator, FlatSurface, UiSurface } from "ui_surface.slint";
 import { UiRadius } from "ui_radius.slint";
 import { GalleryStrings } from "device_strings.slint";
 import { EndpointPopup } from "detail_popup.slint";
-import { CompactButton, ScrollingText, HoverTooltip } from "common.slint";
+import { CompactButton, ScrollingText, HoverTooltip, UiFontStyle, FontAwesomeIcons } from "common.slint";
 import { ScrollView } from "std-widgets.slint";
 
 export struct GalleryNetworkDevice {
@@ -50,7 +50,7 @@ component NetworkRow inherits Rectangle {
                 visible: !root.heading;
                 x: 0px; y: 30px; width: parent.width; height: 17px; spacing: 4px;
                 id-text := Text {
-                    text: root.device.id; font-size: 10px; color: #7a8490;
+                    text: root.device.id; font-family: UiFontStyle.mono; font-size: 10px; color: #7a8490;
                     min-width: 0px;
                     max-width: max(0px, parent.width - mode-badge.width - encryption-badge.width - 12px);
                     vertical-alignment: center; overflow: elide;
@@ -58,10 +58,10 @@ component NetworkRow inherits Rectangle {
                 mode-badge := Rectangle {
                     width: min(mode-text.preferred-width + 12px,
                         max(0px, parent.width - encryption-badge.width - 8px));
-                    background: #edf2f7; border-radius: 3px;
+                    background: #f3f4f6; border-radius: 4px;
                     mode-text := Text {
                         x: 6px; width: parent.width - 12px; height: parent.height;
-                        text: root.device.mode; font-size: 10px; color: #586f87;
+                        text: root.device.mode; font-size: 10px; color: #374151;
                         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
                     }
                     mode-hover := TouchArea {
@@ -71,9 +71,9 @@ component NetworkRow inherits Rectangle {
                 }
                 encryption-badge := Rectangle {
                     width: encryption-text.preferred-width + 12px;
-                    background: !root.device.encryption-known ? #f0f2f5
-                        : root.device.encryption-enabled ? #e8f5ec : #fff3df;
-                    border-radius: 3px;
+                    background: !root.device.encryption-known ? #f3f4f6
+                        : root.device.encryption-enabled ? #ecfdf5 : #fffbeb;
+                    border-radius: 4px;
                     encryption-text := Text {
                         x: 6px; width: parent.width - 12px; height: parent.height;
                         text: !root.device.encryption-known
@@ -81,8 +81,8 @@ component NetworkRow inherits Rectangle {
                             : root.device.encryption-enabled
                                 ? GalleryStrings.texts[39]
                                 : GalleryStrings.texts[40];
-                        color: !root.device.encryption-known ? #7a8490
-                            : root.device.encryption-enabled ? #18794e : #8a6428;
+                        color: !root.device.encryption-known ? #6b7280
+                            : root.device.encryption-enabled ? #059669 : #b45309;
                         font-size: 10px; horizontal-alignment: center;
                         vertical-alignment: center; overflow: elide;
                     }
@@ -102,7 +102,7 @@ component NetworkRow inherits Rectangle {
             }
             if !root.heading: Text {
                 y: 30px; height: 17px; width: parent.width;
-                text: root.device.fps; font-size: 11px; color: #7a8490;
+                text: root.device.fps; font-family: UiFontStyle.mono; font-size: 11px; color: #7a8490;
                 vertical-alignment: center; overflow: elide;
             }
         }
@@ -120,7 +120,7 @@ component NetworkRow inherits Rectangle {
             }
             if !root.heading: Text {
                 x: 17px; y: 8px; height: 20px; width: parent.width - 17px;
-                text: root.device.inbound; color: #293746; font-size: 12px;
+                text: root.device.inbound; color: #293746; font-family: UiFontStyle.mono; font-size: 12px;
                 vertical-alignment: center; overflow: elide;
             }
             if !root.heading: Text {
@@ -129,7 +129,7 @@ component NetworkRow inherits Rectangle {
             }
             if !root.heading: Text {
                 x: 17px; y: 30px; height: 17px; width: parent.width - 17px;
-                text: root.device.outbound; color: #7a8490; font-size: 11px;
+                text: root.device.outbound; color: #7a8490; font-family: UiFontStyle.mono; font-size: 11px;
                 vertical-alignment: center; overflow: elide;
             }
         }
@@ -225,10 +225,20 @@ export component GalleryNetworkDialog inherits Rectangle {
                 accept
             }
         }
+        Rectangle {
+            x: 20px; y: 16px; width: 26px; height: 26px;
+            border-radius: 6px; background: #f3f4f6;
+            Text {
+                text: FontAwesomeIcons.signal; font-family: "Font Awesome 6 Free"; font-weight: 900;
+                font-size: 12px; color: #111111;
+                horizontal-alignment: center; vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
         Text {
-            x: 20px; y: 17px; width: parent.width - 120px; height: 24px;
+            x: 54px; y: 17px; width: parent.width - 154px; height: 24px;
             text: GalleryStrings.texts[49];
-            font-size: 17px; font-weight: 600; color: #293746;
+            font-size: 17px; font-weight: 600; color: #111111;
         }
         CompactButton {
             border-radius: UiRadius.control;
@@ -243,7 +253,7 @@ export component GalleryNetworkDialog inherits Rectangle {
         }
         NetworkRow {
             x: 12px; y: 78px; width: parent.width - 38px; height: 30px;
-            heading: true; background: #f3f5f8; border-radius: UiRadius.control;
+            heading: true; background: #f3f4f6; border-radius: UiRadius.control;
             device: {
                 name: GalleryStrings.texts[53],
             };
@@ -265,7 +275,7 @@ export component GalleryNetworkDialog inherits Rectangle {
                         root.hovered-index = -1;
                     }
                 }
-                device: device; background: mod(index, 2) == 0 ? white : #f8fafc;
+                device: device; background: mod(index, 2) == 0 ? white : #f9fafb;
                 SurfaceSeparator { y: parent.height - 1px; height: 1px; outline-color: UiSurface.separator; }
             }
         }

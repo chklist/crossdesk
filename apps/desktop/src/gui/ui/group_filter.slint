@@ -12,9 +12,10 @@ export component GroupFilter inherits FlatSurface {
     in property <bool> embedded: false;
     in property <bool> show-indicator: true;
     in property <length> popup-min-width: 0px;
+    in property <string> text-family;
     in property <length> text-size: 12px;
     in property <int> text-weight: 400;
-    in property <color> text-color: #30343b;
+    in property <color> text-color: #111111;
     in property <color> normal-background: ControlStyle.surface;
     in property <color> normal-outline-color: UiSurface.edge;
     in property <color> hover-outline-color: UiSurface.hover;
@@ -126,7 +127,8 @@ export component GroupFilter inherits FlatSurface {
             ? (root.embedded ? 26px : 36px) : (root.embedded ? 16px : 20px));
         height: parent.height;
         text: root.model[root.current-index];
-        color: root.enabled ? root.text-color : #92979f;
+        color: root.enabled ? root.text-color : #9ca3af;
+        font-family: root.text-family;
         font-size: root.text-size; font-weight: root.text-weight;
         overflow: elide; vertical-alignment: center;
         accessible-role: none;

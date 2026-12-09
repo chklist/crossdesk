@@ -150,29 +150,27 @@ bool VerifyWorkbenchPopups(RenderTestPlatform& platform) {
   int selected_group = -1;
   main->on_recent_group_selected([&](int index) { selected_group = index; });
   screen.Settle();
-  const auto filter_closed = screen.Region(width - 170, 302, 140, 70);
-  screen.Click(width - 90, 276);
-  if (!Check(screen.Region(width - 170, 302, 140, 70) != filter_closed,
+  const auto filter_closed = screen.Region(width - 170, 324, 140, 70);
+  screen.Click(width - 90, 298);
+  if (!Check(screen.Region(width - 170, 324, 140, 70) != filter_closed,
              "Group filter must reveal its contents while the pointer stays on the trigger")) return false;
   screen.Key(slint::platform::key_codes::Escape);
-  if (!Check(screen.Region(width - 170, 302, 140, 70) == filter_closed,
+  if (!Check(screen.Region(width - 170, 324, 140, 70) == filter_closed,
              "Escape must dismiss the group filter")) return false;
-  screen.Click(width - 90, 276);
-  screen.Click(width - 90, 371, 4);
+  screen.Click(width - 90, 298);
+  screen.Click(width - 90, 393, 4);
   if (!Check(selected_group == 2 && main->get_recent_group_index() == 2,
              "Group selection must survive a held click")) return false;
-  screen.Click(width - 38, 20);
-  screen.Click(width - 78, 56, 4);
-  if (!Check(main->get_settings_open(), "Application menu must open settings on click")) return false;
-  const float settings_y = (height - 446) / 2;
-  screen.Click(width / 2 + 87, settings_y + 76, 4);
+  screen.Click(106, 151, 4);
+  if (!Check(main->get_settings_open(), "Sidebar navigation must open settings on click")) return false;
+  screen.Click(667, 76, 4);
   if (!Check(main->get_settings_tab() == 1, "Settings tabs must switch without pointer movement")) return false;
-  screen.Click(width / 2 - 87, settings_y + 76, 4);
+  screen.Click(381, 76, 4);
   if (!Check(main->get_settings_tab() == 0, "Settings tabs must switch back immediately")) return false;
   // The first row uses the same CompactComboBox as codec/capture settings.
-  const int combo_x = int(width / 2 + 100);
-  const int combo_y = int(settings_y + 150);
-  const int popup_y = int(settings_y + 164);
+  const int combo_x = 716;
+  const int combo_y = 150;
+  const int popup_y = 164;
   const auto combo_closed = screen.Region(combo_x - 35, popup_y + 2, 60, 60);
   screen.Click(combo_x, combo_y);
   if (!Check(screen.Region(combo_x - 35, popup_y + 2, 60, 60) != combo_closed,
@@ -185,7 +183,7 @@ bool VerifyWorkbenchPopups(RenderTestPlatform& platform) {
   if (!Check(main->get_language_index() == 1, "Settings dropdown must apply a selected row")) return false;
   // A session starting while a codec menu is open disables the setting.
   // Existing popup rows must not remain actionable after that transition.
-  const int codec_y = int(settings_y + 224);
+  const int codec_y = 224;
   screen.Click(combo_x, codec_y);
   main->set_settings_session_active(true);
   screen.Settle();
@@ -193,16 +191,10 @@ bool VerifyWorkbenchPopups(RenderTestPlatform& platform) {
   if (!Check(main->get_codec_index() == 0,
              "A disabled codec dropdown must close and reject its stale options")) return false;
   main->set_settings_session_active(false);
-  screen.Click(width / 2 + 32, settings_y + 412);
+  screen.Click(668, 458);
   if (!Check(!main->get_settings_open(), "Settings Cancel must close the dialog immediately")) return false;
-  screen.Click(width - 38, 20);
-  screen.Click(width - 78, 86, 4);
-  if (!Check(main->get_messages_open(), "Messages must open directly from the application menu")) return false;
-  screen.Key(slint::platform::key_codes::Escape);
-  if (!Check(!main->get_messages_open(), "Escape must dismiss Messages")) return false;
-  screen.Click(width - 38, 20);
-  screen.Click(width - 78, 132, 4);
-  if (!Check(main->get_about_open(), "About must open directly from the application menu")) return false;
+  screen.Click(106, 189, 4);
+  if (!Check(main->get_about_open(), "About must open directly from the sidebar")) return false;
   screen.Key(slint::platform::key_codes::Escape);
   return Check(!main->get_about_open(), "Escape must dismiss About");
 }
@@ -221,10 +213,9 @@ bool VerifyAutostartSettings(RenderTestPlatform& platform) {
   main->on_refresh_autostart_status([&] { ++refreshes; });
   main->show(); main->set_settings_open(true); screen.Settle();
   if (!Check(refreshes == 1, "Opening managed autostart settings must query the system")) return false;
-  const float top = (height - 446) / 2;
-  main->window().dispatch_pointer_scroll_event(slint::LogicalPosition({width / 2, top + 260}), 0, -1200);
+  main->window().dispatch_pointer_scroll_event(slint::LogicalPosition({524, 260}), 0, -1200);
   screen.Settle();
-  const float toggle_x = width / 2 + 144, toggle_y = top + 322;
+  const float toggle_x = width - 56, toggle_y = 368;
   const auto toggle_pixels = [&] {
     return screen.Region(int(toggle_x - 18), int(toggle_y - 10), 36, 20);
   };
@@ -253,7 +244,7 @@ bool VerifyAutostartSettings(RenderTestPlatform& platform) {
   const auto button_y = [&]() {
     const int x = int(width / 2 + 120), y = int(height / 2 + 158);
     const auto p = screen.pixels.at(y * screen.extent.width + x);
-    return p.b > 180 && p.r < 90 && p.g > 80 && p.g < 160 ? y : -1;
+    return p.r < 45 && p.g < 45 && p.b < 45 ? y : -1;
   };
   int refresh_y = button_y();
   if (!Check(refresh_y > 0, "Autostart guide buttons must fit inside the minimum window")) return false;
@@ -281,7 +272,7 @@ bool VerifyAutostartSettings(RenderTestPlatform& platform) {
   if (!Check(!main->get_autostart_guide_open(), "Closing settings must also dismiss its guide")) return false;
   main->set_autostart_system_managed(false);
   main->set_settings_open(true); screen.Settle();
-  main->window().dispatch_pointer_scroll_event(slint::LogicalPosition({width / 2, top + 260}), 0, -1200);
+  main->window().dispatch_pointer_scroll_event(slint::LogicalPosition({524, 260}), 0, -1200);
   screen.Settle();
   screen.Click(toggle_x, toggle_y);
   return Check(refreshes == 2 && !main->get_autostart_enabled() && !main->get_autostart_guide_open(),
@@ -331,60 +322,6 @@ bool VerifyGalleryPopups(RenderTestPlatform& platform) {
   return Check(!wall->get_gallery_adding(), "Add dialog Cancel must respond immediately");
 }
 
-bool VerifyUpdateRecovery(RenderTestPlatform& platform) {
-  auto main = CreateMainWindow();
-  auto& screen = *platform.adapter;
-  const float width = main->get_minimum_window_width();
-  const float height = main->get_minimum_window_height();
-  main->window().set_size(slint::LogicalSize({width, height}));
-  main->set_update_available(true);
-  main->set_update_install_available(true);
-  main->set_latest_version("v2.0.0");
-  int install_requests = 0, manual_downloads = 0;
-  main->on_open_download([&] { ++install_requests; main->set_update_confirm_open(true); });
-  main->on_open_manual_download([&] { ++manual_downloads; });
-  main->show();
-  screen.Settle();
-  const float button_y = height / 2 + std::min(488.f, height - 32) / 2 - 41;
-  const float action_x = width / 2 + 161;
-  const float manual_x = action_x - 118;
-  const auto action_pixels = [&] {
-    return screen.Region(int(action_x - 40), int(button_y - 12), 80, 24);
-  };
-  const auto install_label = action_pixels();
-  main->set_update_install_failed(true);
-  main->set_update_install_status(crossdesk::ui_localization::Text(
-      crossdesk::localization::update_install_failed[0] + "\nDownload failed"));
-  screen.Settle();
-  if (!Check(action_pixels() != install_label,
-             "A failed update must visibly replace Install update with Retry update")) return false;
-  screen.Click(manual_x, button_y);
-  if (!Check(manual_downloads == 1 && install_requests == 0 && !main->get_update_confirm_open(),
-             "Manual download must remain reachable after failure without starting automatic installation")) return false;
-  screen.Click(action_x, button_y);
-  if (!Check(install_requests == 1 && main->get_update_confirm_open(),
-             "Retry must open the installation confirmation")) return false;
-  screen.Key(slint::platform::key_codes::Escape);
-  if (!Check(!main->get_update_confirm_open(), "Retry confirmation must remain cancellable")) return false;
-  main->set_update_install_busy(true);
-  screen.Settle();
-  screen.Click(action_x, button_y);
-  screen.Click(manual_x, button_y);
-  if (!Check(install_requests == 1 && manual_downloads == 1,
-             "Recovery buttons must reject repeated clicks while an update is running")) return false;
-  main->set_update_install_busy(false);
-  main->set_update_install_available(false);
-  main->set_update_install_status(crossdesk::ui_localization::Text(
-      crossdesk::localization::update_install_failed_manual[0]));
-  // The application's primary action falls back to manual download when the
-  // current installation or signed manifest no longer supports automatic updates.
-  main->on_open_download([&] { ++manual_downloads; });
-  screen.Settle();
-  screen.Click(action_x, button_y);
-  return Check(manual_downloads == 2 && !main->get_update_confirm_open(),
-               "An unavailable automatic retry must retain the primary manual download action");
-}
-
 bool VerifyServerPanel(RenderTestPlatform& platform) {
   auto panel = crossdesk::ui::ServerWindow::create();
   auto& screen = *platform.adapter;
@@ -432,6 +369,5 @@ int main() {
   if (!VerifyGalleryPopups(*backend)) return 3;
   if (!VerifyServerPanel(*backend)) return 4;
   if (!VerifyAutostartSettings(*backend)) return 5;
-  if (!VerifyUpdateRecovery(*backend)) return 6;
   std::cout << "Slint popup rendering and local input passed.\n";
 }

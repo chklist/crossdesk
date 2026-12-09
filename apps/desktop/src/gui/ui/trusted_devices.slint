@@ -1,4 +1,5 @@
 import { SettingsDialog, SettingsButton } from "settings_controls.slint";
+import { UiFontStyle, FontAwesomeIcons } from "common.slint";
 import { WorkbenchStyle } from "workbench_controls.slint";
 import { ScrollView } from "std-widgets.slint";
 import { FlatSurface, UiSurface } from "ui_surface.slint";
@@ -35,12 +36,12 @@ export global TrustStrings {
 
 component FingerprintBlock inherits Rectangle {
     in property <string> fingerprint;
-    background: #f0f4fa; border-radius: UiRadius.control;
+    background: #f3f4f6; border-radius: UiRadius.control;
     height: content.preferred-height;
     content := VerticalLayout {
         width: parent.width; height: self.preferred-height;
         padding: 10px;
-        Text { text: root.fingerprint; color: #465a76; font-size: 11px; wrap: word-wrap; }
+        Text { text: root.fingerprint; color: #374151; font-family: UiFontStyle.mono; font-size: 11px; wrap: word-wrap; }
     }
 }
 
@@ -67,8 +68,8 @@ component DeviceRow inherits FlatSurface {
                     font-size: root.confirming ? 13px : 12px; font-weight: root.confirming ? 600 : 500;
                     color: WorkbenchStyle.text; overflow: elide;
                 }
-                Text {
-                    text: "ID: " + (root.device.device-id == "" ? "—" : root.device.device-id);
+                if root.device.device-id != "": Text {
+                    text: "ID: " + root.device.device-id;
                     font-size: 11px; color: WorkbenchStyle.muted; overflow: elide;
                 }
             }
@@ -114,10 +115,11 @@ export component TrustedDevicesDialog inherits Rectangle {
     in property <string> copy-error;
     in property <string> copy-notice;
     in-out property <string> pairing-input;
+    in property <bool> embedded: false;
     private property <bool> local-fingerprint-open: false;
     callback close;
     callback action(string, string, string);
-    background: #15223835;
+    background: root.embedded ? transparent : #11182740;
     TouchArea { }
     forward-focus: focus;
     focus := FocusScope {
@@ -129,12 +131,14 @@ export component TrustedDevicesDialog inherits Rectangle {
     dialog := SettingsDialog {
         // Reserve the full 14px Fluent scrollbar plus an 8px content gap.
         private property <length> scrollbar-gutter: 22px;
-        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        width: min(540px, parent.width - 32px);
-        height: min(400px, parent.height - 32px);
-        min-width: 0px; max-width: parent.width - 32px;
-        min-height: 0px; max-height: parent.height - 32px;
-        title: TrustStrings.title; close-label: TrustStrings.close;
+        embedded: root.embedded;
+        x: root.embedded ? 0px : (parent.width - self.width) / 2;
+        y: root.embedded ? 0px : (parent.height - self.height) / 2;
+        width: root.embedded ? parent.width : min(540px, parent.width - 32px);
+        height: root.embedded ? parent.height : min(400px, parent.height - 32px);
+        min-width: 0px; max-width: root.embedded ? parent.width : parent.width - 32px;
+        min-height: 0px; max-height: root.embedded ? parent.height : parent.height - 32px;
+        title: TrustStrings.title; icon: FontAwesomeIcons.shield-halved; close-label: TrustStrings.close;
         close => { root.close(); }
         ScrollView {
             x: 24px; y: 64px;
@@ -150,7 +154,7 @@ export component TrustedDevicesDialog inherits Rectangle {
                 width: max(0px, parent.visible-width - dialog.scrollbar-gutter); height: self.preferred-height;
                 spacing: 16px; padding: 0px; alignment: start;
                 FlatSurface {
-                    background: #f1f6ff; outline-color: #d7e3f7; border-radius: UiRadius.surface;
+                    background: #f8f9fa; outline-color: UiSurface.edge; border-radius: UiRadius.surface;
                     height: add-content.preferred-height;
                     add-content := VerticalLayout {
                         width: parent.width; height: self.preferred-height; padding: 14px; spacing: 10px;
@@ -162,7 +166,7 @@ export component TrustedDevicesDialog inherits Rectangle {
                             spacing: 8px;
                             RoundedLineEdit {
                                 horizontal-stretch: 1; height: 32px; text <=> root.pairing-input;
-                                placeholder-text: TrustStrings.placeholder; surrounding-background: #f1f6ff;
+                                placeholder-text: TrustStrings.placeholder; surrounding-background: #f8f9fa;
                                 edited => { root.action("edit", "", ""); }
                                 accepted => { root.action("import", "", ""); }
                             }

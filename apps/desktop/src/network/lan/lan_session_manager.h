@@ -74,7 +74,8 @@ class SessionManager {
     std::function<void(const SessionPtr&)> attached, connected, closed;
     std::function<void(const std::string&)> error, diagnostic;
   };
-  SessionManager(std::filesystem::path directory, Hooks hooks);
+  SessionManager(std::filesystem::path directory, Hooks hooks,
+                 bool enable_listeners = true);
   // Outgoing-only. The caller owns the registered peer and closes it after
   // draining the manager, with the returned Session still alive for callbacks.
   SessionManager(MiniRtcPeerPtr* controller_peer, Hooks hooks);
@@ -151,7 +152,7 @@ class SessionManager {
   std::map<std::string, Listener> listeners_;
   std::map<std::string, ListenerIssue> listener_errors_, listener_warnings_;
   uint64_t epoch_ = 1;
-  bool stopping_ = false, network_drained_ = false;
+  bool enable_listeners_ = true, stopping_ = false, network_drained_ = false;
   std::chrono::steady_clock::time_point interface_check_{};
   std::future<std::pair<std::string, nlohmann::json>> reset_job_;
   std::string new_password_, access_password_;

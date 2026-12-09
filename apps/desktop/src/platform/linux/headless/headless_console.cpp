@@ -120,18 +120,15 @@ void HeadlessConsole::Notify(const std::string& message) {
   if (active()) Write(message + "\n");
 }
 
-void HeadlessConsole::SetIdentity(const std::string& identity) {
+void HeadlessConsole::SetLanEndpoint(const std::string& endpoint,
+                                     const std::string& password) {
   if (!active()) return;
-  const auto separator = identity.find('@');
-  const std::string id = identity.substr(0, separator);
-  const std::string password = separator == std::string::npos
-                                   ? "" : identity.substr(separator + 1);
-  // Credentials are rendered to a terminal, never interpreted as terminal
-  // escape sequences and never forwarded to the diagnostic log.
-  if (id.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_") !=
-          std::string::npos || (!password.empty() && !ValidPassword(password))) return;
+  const bool bad_endpoint = std::any_of(endpoint.begin(), endpoint.end(), [](unsigned char c) {
+    return c < 32 || c == 127;
+  });
+  if (bad_endpoint || (!password.empty() && !ValidPassword(password))) return;
   std::lock_guard<std::mutex> lock(identity_mutex_);
-  id_ = id;
+  id_ = endpoint;
   password_ = password;
 }
 

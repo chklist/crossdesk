@@ -33,23 +33,33 @@ export component DeviceGroupDialog inherits Rectangle {
         background: white; border-radius: UiRadius.surface;
         outline-color: UiSurface.edge;
         TouchArea {}
+        Rectangle {
+            x: 18px; y: 16px; width: 24px; height: 24px;
+            border-radius: 6px; background: #f3f4f6;
+            Text {
+                text: FontAwesomeIcons.tags; font-family: "Font Awesome 6 Free"; font-weight: 900;
+                font-size: 11px; color: #111111;
+                horizontal-alignment: center; vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
         Text {
-            x: 18px; y: 16px; height: 24px;
+            x: 50px; y: 16px; height: 24px;
             text: GalleryStrings.texts[30];
-            color: #24272d; font-size: 17px; font-weight: 600;
+            color: #111111; font-size: 17px; font-weight: 600;
         }
         Text {
             x: 18px; y: 47px; width: parent.width - 36px; height: 18px;
-            text: root.device-name; color: #30343b; font-size: 12px; overflow: elide;
+            text: root.device-name; color: #374151; font-size: 12px; overflow: elide;
         }
         Text {
             x: 18px; y: 67px; width: parent.width - 36px; height: 16px;
-            text: root.subtitle; overflow: elide; color: #858c97; font-size: 11px;
+            text: root.subtitle; overflow: elide; color: #6b7280; font-size: 11px;
         }
         group-list := FlatSurface {
             x: 18px; y: 95px; width: parent.width - 36px;
             height: min(5, max(1, root.options.length)) * 32px + 2px;
-            background: #fbfcfd; outline-color: UiSurface.edge; border-radius: UiRadius.surface;
+            background: #f9fafb; outline-color: UiSurface.edge; border-radius: UiRadius.surface;
             clip: true;
             ScrollView {
                 x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
@@ -75,7 +85,7 @@ export component DeviceGroupDialog inherits Rectangle {
                             width: max(0px, parent.width - (parent.custom ? 99px : 48px));
                             height: parent.height;
                             text: option.name == "" ? GalleryStrings.texts[31] : option.name;
-                            color: parent.selected ? ControlStyle.selected-text : #30343b;
+                            color: parent.selected ? ControlStyle.selected-text : #111111;
                             font-weight: parent.selected ? 600 : 400;
                             font-size: 12px; overflow: elide; vertical-alignment: center;
                         }
@@ -84,7 +94,7 @@ export component DeviceGroupDialog inherits Rectangle {
                             x: parent.width - 56px; y: 3px; width: 26px; height: 26px;
                             icon: FontAwesomeIcons.pen; icon-size: 12px;
                             hover-background: parent.selected ? ControlStyle.selected-pressed : ControlStyle.hover;
-                            pressed-background: parent.selected ? #8ab1e3 : ControlStyle.pressed;
+                            pressed-background: parent.selected ? #93c5fd : ControlStyle.pressed;
                             accessible-role: button;
                             accessible-label: GalleryStrings.texts[220] + " " + option.name;
                             accessible-action-default => { self.clicked(); }

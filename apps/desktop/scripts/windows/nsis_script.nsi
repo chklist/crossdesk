@@ -114,7 +114,6 @@ installApp:
 
     ; Main application executable path
     File /oname=CrossDesk.exe "${APP_BUILD_DIR}\crossdesk.exe"
-    File "${APP_BUILD_DIR}\crossdesk_updater.exe"
     ; Bundle service-side binaries required by the Windows service flow
     File "${APP_BUILD_DIR}\crossdesk_service.exe"
     File "${APP_BUILD_DIR}\crossdesk_session_helper.exe"
@@ -212,7 +211,6 @@ keepMachineProfile:
 
     ; Delete main executable and uninstaller
     Delete "$INSTDIR\CrossDesk.exe"
-    Delete "$INSTDIR\crossdesk_updater.exe"
     Delete "$INSTDIR\crossdesk_service.exe"
     Delete "$INSTDIR\crossdesk_session_helper.exe"
     Delete "$INSTDIR\crossdesk_privacy_cursor_helper.exe"

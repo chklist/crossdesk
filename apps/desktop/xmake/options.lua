@@ -1,9 +1,4 @@
 function setup_options_and_dependencies(enable_dependencies)
-    option("CROSSDESK_UPDATE_PUBLIC_KEY")
-        set_showmenu(true)
-        set_description("Ed25519 public key (64 lowercase hex characters); empty disables automatic installation")
-    option_end()
-
     option("CROSSDESK_VERSION")
         set_default("1.7.8")
         set_showmenu(true)
@@ -66,8 +61,5 @@ function setup_options_and_dependencies(enable_dependencies)
         add_requires("libsdl3 3.2.26", {configs = {shared = false}})
     end
     add_requires("openssl3 3.3.2", {system = false})
-    -- cpp-httplib dropped 32-bit targets in 0.23.
-    local httplib_version = is_plat("windows") and is_arch("x86") and "v0.22.0" or "v0.26.0"
-    add_requires("cpp-httplib " .. httplib_version, {configs = {ssl = true}})
     add_requires("tinyfiledialogs 3.15.1")
 end

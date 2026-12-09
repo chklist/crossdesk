@@ -92,8 +92,12 @@ void Session::Status(MiniRtcConnectionStatus status) {
            status == MiniRtcConnectionStatus::MiniRtcConnectionDisconnected)
     failed = true;
 }
-SessionManager::SessionManager(std::filesystem::path path, Hooks hooks)
-    : identity_(std::move(path)), hooks_(std::move(hooks)) {
+SessionManager::SessionManager(std::filesystem::path path, Hooks hooks,
+                               bool enable_listeners)
+    : identity_(std::move(path)),
+      hooks_(std::move(hooks)),
+      enable_listeners_(enable_listeners) {
+  if (!enable_listeners_) return;
   identity_.Load();
   access_password_ = identity_.ReadPassword();
   new_password_ = access_password_;
@@ -128,7 +132,7 @@ SessionManager::~SessionManager() {
   Wipe(access_password_);
 }
 void SessionManager::Configure(const std::string& address, unsigned port) {
-  if (stopping_) return;
+  if (stopping_ || !enable_listeners_) return;
   if (!port || port > 65535) throw std::runtime_error("Invalid LAN port");
   if (!Identity::CurrentVerifier(identity_.verifier()))
     throw std::runtime_error("LAN password is not ready");
@@ -136,7 +140,7 @@ void SessionManager::Configure(const std::string& address, unsigned port) {
                   true);
 }
 void SessionManager::SetListenAll(bool enabled) {
-  if (stopping_ || enabled == identity_.listen_all()) return;
+  if (stopping_ || !enable_listeners_ || enabled == identity_.listen_all()) return;
   if (!Identity::CurrentVerifier(identity_.verifier()))
     throw std::runtime_error("LAN password is not ready");
   const auto interfaces = LocalIpInterfaces(!enabled);
@@ -215,7 +219,7 @@ void SessionManager::RetireListener(uint64_t id) {
       Close(s, "ListenerChanged");
 }
 void SessionManager::ResetPassword() {
-  if (stopping_ || reset_job_.valid()) return;
+  if (stopping_ || !enable_listeners_ || reset_job_.valid()) return;
   reset_job_ =
       std::async(std::launch::async, [current = access_password_]() mutable {
         try {
@@ -234,6 +238,10 @@ void SessionManager::ResetPassword() {
       });
 }
 void SessionManager::SetPassword(std::string password) {
+  if (!enable_listeners_) {
+    Wipe(password);
+    return;
+  }
   if (!ValidPassword(password)) {
     Wipe(password);
     throw std::runtime_error(
@@ -853,7 +861,7 @@ void SessionManager::Tick() {
   if (!stopping_ && now - interface_check_ >= std::chrono::seconds(2)) {
     interface_check_ = now;
     const auto local_interfaces = LocalIpInterfaces();
-    if (!controller_peer_) {
+    if (!controller_peer_ && enable_listeners_) {
       interfaces_ = identity_.listen_all() ? local_interfaces : LocalIpInterfaces(true);
       RefreshListeners();
     }

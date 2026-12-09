@@ -21,11 +21,7 @@ void GuiRuntime::RegisterStreams(MiniRtcPeerPtr* peer, size_t displays) {
   MiniRtcAddDataStream(peer, kClipboardFilesStream, true);
 }
 void GuiRuntime::InitializeLan() {
-  if (unattended_host_ || stopping_ || lan_ ||
-      !config_center_->IsIpDirectEnabled()) return;
-#if defined(__linux__) && !defined(__OHOS__)
-  if (HeadlessConsole::Instance().active()) return;
-#endif
+  if (stopping_ || lan_) return;
   lan_error_.clear();
   lan::SessionManager::Hooks hooks;
   hooks.diagnostic = [](const std::string& line) {
@@ -36,10 +32,9 @@ void GuiRuntime::InitializeLan() {
   };
   hooks.prepare = [this](const std::shared_ptr<lan::Session>& session) {
     if (stopping_ || lan_stopping_) throw std::runtime_error("LAN session cancelled");
-    auto events = std::make_shared<PeerEventHandler>(*this, session->incoming ? thumbnail_ : nullptr);
+    auto events = std::make_shared<PeerEventHandler>(
+        *this, (session->incoming && !unattended_host_) ? thumbnail_ : nullptr);
     events->BindDirect(session);
-    // Direct initialization must not depend on cloud login/configuration having
-    // successfully populated the managed peer's MiniRtcParams snapshot.
     MiniRtcParams params{};
     params.hardware_acceleration = true;
     params.native_video_output = true;
@@ -47,7 +42,7 @@ void GuiRuntime::InitializeLan() {
     params.enable_srtp = true;
     params.turn_mode = MiniRtcTurnMode::MiniRtcTurnDisabled;
     params.direct_start_bitrate_bps = config_center_->GetDirectStartBitrateBps();
-    params.relay_start_bitrate_bps = config_center_->GetRelayStartBitrateBps();
+    params.relay_start_bitrate_bps = 1'500'000;
     params.disable_receiver_padding_probing =
         config_center_->IsReceiverPaddingProbingDisabled();
     params.desktop_encoding_mode = config_center_->GetDesktopEncodingMode();
@@ -135,24 +130,21 @@ void GuiRuntime::InitializeLan() {
       CloseRemoteSession(props);
   };
   try {
+    std::filesystem::path lan_dir = path_manager_->GetConfigPath() / "lan";
+#ifdef _WIN32
+    if (unattended_host_ && shared_identity_) {
+      lan_dir = shared_identity_->LanPath();
+    }
+#endif
     lan_ = std::make_unique<lan::SessionManager>(
-        path_manager_->GetConfigPath() / "lan", std::move(hooks));
+        lan_dir, std::move(hooks), !managed_host_frontend_);
   } catch (const std::exception& error) {
     lan_error_ = error.what();
     LOG_ERROR("LAN initialization failed: {}", error.what());
   }
 }
 void GuiRuntime::ApplyLanSettings() {
-  if (config_center_->IsIpDirectEnabled()) {
-    InitializeLan();
-  } else {
-    lan_connecting_.reset();
-    lan_error_.clear();
-    if (lan_ && !lan_stopping_) {
-      lan_stopping_ = true;
-      lan_->Stop();
-    }
-  }
+  InitializeLan();
 }
 bool GuiRuntime::LanAvailable() const {
   return lan_ && !lan_stopping_ && !stopping_;
@@ -209,9 +201,11 @@ std::shared_ptr<PeerEventHandler> GuiRuntime::ControllerEvents(
     const std::string& id) {
   std::shared_lock lock(remote_sessions_mutex_);
   auto it = lan_controllers_.find(id);
-  return it == lan_controllers_.end()
-             ? (id.rfind("lan/", 0) == 0 ? nullptr : peer_events_)
-             : it->second.events;
+  if (it != lan_controllers_.end()) return it->second.events;
+#ifdef _WIN32
+  if (managed_host_frontend_) return peer_events_;
+#endif
+  return nullptr;
 }
 int GuiRuntime::WithController(
     const std::string& id,
@@ -220,10 +214,18 @@ int GuiRuntime::WithController(
   if (require_trusted && !TrustedControllerAllowed(id)) return -1;
   std::shared_lock lock(remote_sessions_mutex_);
   auto it = lan_controllers_.find(id);
-  auto events = it == lan_controllers_.end() ? peer_events_ : it->second.events;
-  if (it == lan_controllers_.end() && id.rfind("lan/", 0) == 0) return -1;
-  MiniRtcPeerPtr* peer =
-      it == lan_controllers_.end() ? peer_ : it->second.session->peer;
+  std::shared_ptr<PeerEventHandler> events;
+  MiniRtcPeerPtr* peer = nullptr;
+  if (it != lan_controllers_.end()) {
+    events = it->second.events;
+    peer = it->second.session->peer;
+  }
+#ifdef _WIN32
+  else if (managed_host_frontend_) {
+    events = peer_events_;
+    peer = peer_;
+  }
+#endif
   if (!peer || !events || !events->DataAllowed()) return -1;
   auto callback = events->EnterCallback();
   if (!callback) return -1;
@@ -260,7 +262,7 @@ bool GuiRuntime::ShutdownDrained() {
   TickLan();
   HandleSessionCleanup();
   const bool drained =
-      (!lan_ || lan_->Quiescent()) && !connection_peer_cleanup_.valid() &&
+      (!lan_ || lan_->Quiescent()) &&
       session_cleanup_tasks_.empty() && controller_cleanup_tasks_.empty();
   if (drained) {
     FlushIncomingHistory();
@@ -268,8 +270,8 @@ bool GuiRuntime::ShutdownDrained() {
   }
   if (!drained && std::chrono::steady_clock::now() >= shutdown_report_at_) {
     LOG_WARN(
-        "Shutdown waiting: LAN [{}], cloud peer={}, viewers={}, controllers={}",
-        lan_ ? lan_->PendingWork() : "none", connection_peer_cleanup_.valid(),
+        "Shutdown waiting: LAN [{}], viewers={}, controllers={}",
+        lan_ ? lan_->PendingWork() : "none",
         session_cleanup_tasks_.size(), controller_cleanup_tasks_.size());
     shutdown_report_at_ =
         std::chrono::steady_clock::now() + std::chrono::seconds(5);

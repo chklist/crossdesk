@@ -104,36 +104,18 @@ inline int ApplyMainWindowStrings(
   strings.set_save(Text(localization::save[language]));
   strings.set_copyright(Text(localization::copyright_notice[language]));
   strings.set_license(Text(localization::license_notice[language]));
-  auto& messages = window->global<ui::MessageStrings>();
-  messages.set_messages(Text(localization::messages[language]));
-  messages.set_unread(Text(localization::message_unread[language]));
-  messages.set_read(Text(localization::message_read[language]));
-  messages.set_read_all(Text(localization::message_read_all[language]));
-  messages.set_empty(Text(localization::message_empty[language]));
-  messages.set_select_message(Text(localization::message_select[language]));
-  messages.set_retry(Text(localization::Literal("重试", language)));
-  messages.set_loading(Text(localization::message_loading[language]));
-  messages.set_read_save_error(Text(localization::message_read_save_error[language]));
-  messages.set_close(Text(localization::message_close[language]));
-  messages.set_delete_message(Text(localization::message_delete[language]));
-  messages.set_delete_title(Text(localization::message_delete_title[language]));
-  messages.set_delete_confirmation(Text(localization::message_delete_confirmation[language]));
-  messages.set_delete_error(Text(localization::message_delete_error[language]));
-  messages.set_cancel(Text(localization::cancel[language]));
+  strings.set_close(Text(localization::message_close[language]));
 
   strings.set_local_desktop(Text(localization::local_desktop[language]));
-  strings.set_remote_desktop(Text(localization::remote_desktop[language]));
+  strings.set_remote_desktop(
+      Text(localization::remote_desktop[language]));
   strings.set_recent_connections(
       Text(localization::recent_connections[language]));
-  strings.set_local_id(Text(localization::local_id[language]));
   strings.set_device_name(Text(localization::device_name[language]));
-  strings.set_remote_id(Text(localization::remote_id[language]));
   strings.set_online(Text(localization::online[language]));
   strings.set_offline(Text(localization::offline[language]));
   strings.set_password(Text(localization::password[language]));
   strings.set_refresh_password(Text(localization::refresh_password[language]));
-  strings.set_copied(
-      Text(localization::local_id_copied_to_clipboard[language]));
   strings.set_connect(Text(localization::connect[language]));
   strings.set_settings(Text(localization::settings[language]));
   strings.set_about(Text(localization::about[language]));
@@ -161,9 +143,6 @@ inline int ApplyMainWindowStrings(
       Text(localization::pause_video_when_minimized[language]));
   strings.set_pause_video_when_minimized_hint(
       Text(localization::pause_video_when_minimized_hint[language]));
-  strings.set_force_relay(Text(localization::force_relay[language]));
-  strings.set_self_hosted(
-      Text(localization::self_hosted_server_config[language]));
   strings.set_autostart(Text(localization::enable_autostart[language]));
   strings.set_daemon(Text(localization::enable_daemon[language]));
   strings.set_save_remote_previews(Text(localization::save_remote_previews[language]));
@@ -205,41 +184,8 @@ inline int ApplyMainWindowStrings(
   strings.set_file_save_path(
       Text(localization::file_transfer_save_path[language]));
   strings.set_default_desktop(Text(localization::default_desktop[language]));
-  strings.set_server_host(
-      Text(localization::self_hosted_server_address[language]));
-  strings.set_server_port(
-      Text(localization::self_hosted_server_port[language]));
   strings.set_version(Text(localization::version[language]));
-  strings.set_signal_connected(Text(localization::signal_connected[language]));
-  strings.set_host_online(Text(localization::host_online[language]));
-  strings.set_host_offline(Text(localization::host_offline[language]));
-  strings.set_host_checking(Text(localization::host_checking[language]));
-  strings.set_signal_disconnected(
-      Text(localization::signal_disconnected[language]));
-  strings.set_tls_error(Text(localization::signal_tls_cert_error[language]));
-  strings.set_register_device(Text(localization::register_device[language]));
-  strings.set_confirm_register_device(Text(localization::confirm_register_device[language]));
-  strings.set_identity_rejected(Text(localization::identity_rejected[language]));
-  strings.set_signal_reconnect(
-      Text(localization::signal_reconnect[language]));
-  strings.set_signal_reconnecting(
-      Text(localization::signal_reconnecting[language]));
-  strings.set_update_available(
-      Text(localization::new_version_available[language]));
-  strings.set_new_version(Text(localization::new_version[language]));
-  strings.set_check_for_updates(Text(localization::check_for_updates[language]));
-  strings.set_checking_for_updates(
-      Text(localization::checking_for_updates[language]));
-  strings.set_up_to_date(Text(localization::up_to_date[language]));
-  strings.set_update_check_failed(
-      Text(localization::update_check_failed[language]));
   strings.set_release_notes(Text(localization::release_notes[language]));
-  strings.set_view_release_notes(Text(localization::view_release_notes[language]));
-  strings.set_download(Text(localization::manual_download[language]));
-  strings.set_install_update(Text(localization::install_update[language]));
-  strings.set_retry_update(Text(localization::retry_update[language]));
-  strings.set_install_update_confirm(
-      Text(localization::install_update_confirm[language]));
   strings.set_input_password(Text(localization::input_password[language]));
   strings.set_reinput_password(Text(localization::reinput_password[language]));
   strings.set_remember_password(
@@ -291,11 +237,8 @@ inline int ApplyMainWindowStrings(
       Text(localization::windows_service_prompt_suppressed_message[language]));
   strings.set_codec_auto(Text(localization::codec_auto[language]));
   strings.set_codec_av1(Text(localization::av1[language]));
-  strings.set_self_hosted_settings(
-      Text(localization::self_hosted_server_settings[language]));
   strings.set_access_website(Text(localization::access_website[language]));
   strings.set_release_date_label(Text(localization::release_date[language]));
-  strings.set_later(Text(localization::cancel[language]));
   return language;
 }
 
@@ -309,9 +252,6 @@ inline int ApplyStreamWindowStrings(
   strings.set_window_maximize(Text(localization::window_maximize[language]));
   strings.set_window_restore(Text(localization::window_restore[language]));
   strings.set_window_close(Text(localization::window_close[language]));
-  strings.set_remote_update_title(Text(localization::remote_update_title[language]));
-  strings.set_remote_update(Text(localization::remote_update[language]));
-  strings.set_remote_update_dismiss(Text(localization::remote_update_dismiss[language]));
   strings.set_select_display(Text(localization::select_display[language]));
   strings.set_send_shortcut(Text(localization::send_shortcut[language]));
   strings.set_privacy_unlocked_title(Text(localization::privacy_unlocked_title[language]));

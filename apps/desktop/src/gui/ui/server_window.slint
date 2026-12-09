@@ -1,7 +1,7 @@
 import { FlatSurface, UiSurface } from "ui_surface.slint";
 import { UiRadius } from "ui_radius.slint";
 import { ScrollView } from "std-widgets.slint";
-import { ButtonStyle } from "common.slint";
+import { ButtonStyle, ImGuiFontStyle, UiFontStyle } from "common.slint";
 
 export struct ControllerEntry {
     remote-id: string,
@@ -128,7 +128,7 @@ export component ServerPanel inherits Rectangle {
             Text {
                 x: 10px; y: 10px; width: parent.width - 20px; height: 24px;
                 text: ServerStrings.heading + (root.controllers.length > 1 ? " · " + root.controllers.length : "");
-                color: #24272d; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide;
+                color: #111111; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide;
             }
             list := ScrollView {
                 x: 10px; y: 34px; width: parent.width - 20px;
@@ -142,15 +142,15 @@ export component ServerPanel inherits Rectangle {
                         x: 0px; y: 0px;
                         width: parent.width - (root.controllers.length > 1 ? disconnect.width + 4px : status.preferred-width + 8px);
                         height: parent.height; border-radius: UiRadius.control;
-                        background: root.controllers.length > 1 && index == root.selected-controller ? #eef5fd : select-touch.has-hover ? #f3f4f6 : transparent;
+                        background: root.controllers.length > 1 && index == root.selected-controller ? #eff6ff : select-touch.has-hover ? #f3f4f6 : transparent;
                         if root.controllers.length > 1: FlatSurface {
                             x: 4px; y: (parent.height - 13px) / 2; width: 13px; height: 13px;
-                            border-radius: 7px; outline-color: index == root.selected-controller ? UiSurface.focus : UiSurface.edge;
-                            if index == root.selected-controller: Rectangle { x: 3px; y: 3px; width: 7px; height: 7px; border-radius: 4px; background: #2463c7; }
+                            border-radius: 7px; outline-color: index == root.selected-controller ? #111111 : UiSurface.edge;
+                            if index == root.selected-controller: Rectangle { x: 3px; y: 3px; width: 7px; height: 7px; border-radius: 4px; background: #111111; }
                         }
                         name := Text {
                             x: root.controllers.length > 1 ? 23px : 0px; width: parent.width - self.x - 4px;
-                            height: parent.height; text: controller.display-name; color: #24272d;
+                            height: parent.height; text: controller.display-name; color: #111111;
                             font-size: 13px; vertical-alignment: center; overflow: elide;
                         }
                         forward-focus: selection-keyboard;
@@ -223,13 +223,13 @@ export component ServerPanel inherits Rectangle {
                 x: 10px; y: root.height - 62px; width: parent.width - 20px; height: 52px; spacing: 2px;
                 Text { text: root.current-file-name; color: #596575; font-size: 11px; overflow: elide; }
                 Text { text: root.file-size-text; color: #596575; font-size: 11px; overflow: elide; }
-                Text { text: round(root.file-progress * 100) + "%  " + root.file-progress-text; color: #2463c7; font-size: 11px; overflow: elide; }
+                Text { text: round(root.file-progress * 100) + "%  " + root.file-progress-text; font-family: UiFontStyle.mono; color: #2563eb; font-size: 11px; overflow: elide; }
             }
         }
         // Draw outside the scrolling list so its last row can reveal its name.
         if root.hovered-name != "": Rectangle {
             x: 10px; y: root.tooltip-y; width: 205px; height: tip.preferred-height + 12px; z: 20;
-            background: #24272d; border-radius: UiRadius.control;
+            background: #111111f2; border-radius: UiRadius.control;
             tip := Text { x: 6px; y: 6px; width: parent.width - 12px; text: root.hovered-name; color: white; font-size: 12px; wrap: word-wrap; }
         }
     }
@@ -239,6 +239,8 @@ export component ServerPanel inherits Rectangle {
 export component ServerWindow inherits Window {
     preferred-width: 225px;
     preferred-height: panel.content-height;
+    default-font-family: UiFontStyle.sans;
+    default-font-size: ImGuiFontStyle.base;
     in property <[ControllerEntry]> controllers <=> panel.controllers;
     in property <bool> sending-file <=> panel.sending-file;
     in property <bool> file-transfer-visible <=> panel.file-transfer-visible;

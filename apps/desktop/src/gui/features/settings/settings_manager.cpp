@@ -1,6 +1,8 @@
-#include "history_server_endpoint.h"
 #include "features/settings/settings_manager.h"
 
+#include <openssl/rand.h>
+
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -27,9 +29,9 @@
 #include <sys/stat.h>
 #endif
 
-#include "localization.h"
+#include "common/credential_cache.h"
 #include "features/gallery/gallery_workspace.h"
-#include "signal_server_settings.h"
+#include "localization.h"
 #include "network/lan/lan_identity.h"
 #include "rd_log.h"
 #include "runtime/gui_runtime.h"
@@ -37,11 +39,11 @@
 namespace crossdesk {
 namespace {
 
-#if defined(__linux__) && !defined(__OHOS__)
-constexpr const char *kCredentialCacheNames[] = {
-    "secure_cache_v3.enc", "secure_cache_v2.enc", "secure_cache.enc"};
+constexpr const char* kHistoryCipherFile = "history_cipher.key";
+constexpr size_t kHistoryCipherSize = 32;
 
-bool RestrictCachePermissions(const std::filesystem::path &path,
+#if defined(__linux__) && !defined(__OHOS__)
+bool RestrictCachePermissions(const std::filesystem::path& path,
                               bool directory = false) {
   const int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
                     (directory ? O_DIRECTORY : 0);
@@ -63,13 +65,13 @@ bool RestrictCachePermissions(const std::filesystem::path &path,
     close(fd);
   }
   if (error) {
-    LOG_WARN("Cannot restrict credential cache permissions: {}",
+    LOG_WARN("Cannot restrict cache permissions: {}",
              std::error_code(error, std::generic_category()).message());
   }
   return error == 0;
 }
 
-[[noreturn]] void CacheReadError(const std::filesystem::path &path, int error) {
+[[noreturn]] void CacheReadError(const std::filesystem::path& path, int error) {
   const std::system_error failure(
       error, std::generic_category(),
       "Cannot read credential cache; existing data was kept: " + path.string());
@@ -77,9 +79,9 @@ bool RestrictCachePermissions(const std::filesystem::path &path,
   throw failure;
 }
 
-bool ReadCredentialCache(const std::filesystem::path &path, void *data,
-                         size_t size) {
-  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+bool ReadExactFile(const std::filesystem::path& path, void* data, size_t size) {
+  const int fd =
+      open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0) {
     if (errno == ENOENT) return false;
     CacheReadError(path, errno);
@@ -97,7 +99,7 @@ bool ReadCredentialCache(const std::filesystem::path &path, void *data,
   size_t received = 0;
   while (received < size) {
     const auto count =
-        read(fd, static_cast<char *>(data) + received, size - received);
+        read(fd, static_cast<char*>(data) + received, size - received);
     if (count < 0) {
       if (errno == EINTR) continue;
       const int error = errno;
@@ -110,20 +112,17 @@ bool ReadCredentialCache(const std::filesystem::path &path, void *data,
   close(fd);
   return received == size;
 }
-
-bool HasExistingCredentialCache(const std::filesystem::path &directory) {
-  for (const char *name : kCredentialCacheNames) {
-    const auto path = directory / name;
-    struct stat info {};
-    if (lstat(path.c_str(), &info) == 0) return true;
-    if (errno != ENOENT) CacheReadError(path, errno);
-  }
-  return false;
+#else
+bool ReadExactFile(const std::filesystem::path& path, void* data, size_t size) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) return false;
+  input.read(reinterpret_cast<char*>(data), static_cast<std::streamsize>(size));
+  return input.gcount() == static_cast<std::streamsize>(size);
 }
 #endif
 
 template <size_t Size>
-void CopyString(char (&destination)[Size], const char *source) {
+void CopyString(char (&destination)[Size], const char* source) {
   static_assert(Size > 0);
   std::memset(destination, 0, Size);
   if (source) {
@@ -131,11 +130,9 @@ void CopyString(char (&destination)[Size], const char *source) {
   }
 }
 
-std::filesystem::path TemporaryPathFor(
-    const std::filesystem::path &target) {
-  const auto timestamp = std::chrono::steady_clock::now()
-                             .time_since_epoch()
-                             .count();
+std::filesystem::path TemporaryPathFor(const std::filesystem::path& target) {
+  const auto timestamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
   const auto thread_id =
       std::hash<std::thread::id>{}(std::this_thread::get_id());
   std::filesystem::path temporary = target;
@@ -144,7 +141,7 @@ std::filesystem::path TemporaryPathFor(
   return temporary;
 }
 
-bool FlushFileToDisk(FILE *file) {
+bool FlushFileToDisk(FILE* file) {
   if (!file || std::fflush(file) != 0) {
     return false;
   }
@@ -155,8 +152,8 @@ bool FlushFileToDisk(FILE *file) {
 #endif
 }
 
-bool ReplaceFileAtomically(const std::filesystem::path &temporary,
-                           const std::filesystem::path &target) {
+bool ReplaceFileAtomically(const std::filesystem::path& temporary,
+                           const std::filesystem::path& target) {
 #if defined(_WIN32)
   return MoveFileExW(temporary.c_str(), target.c_str(),
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
@@ -182,8 +179,8 @@ bool ReplaceFileAtomically(const std::filesystem::path &temporary,
 #endif
 }
 
-bool WriteFileAtomically(const std::filesystem::path &target,
-                         const void *data, size_t size) {
+bool WriteFileAtomically(const std::filesystem::path& target, const void* data,
+                         size_t size) {
   std::error_code ec;
   const std::filesystem::path parent = target.parent_path();
   if (!parent.empty()) {
@@ -197,7 +194,6 @@ bool WriteFileAtomically(const std::filesystem::path &target,
   }
 
 #if defined(__linux__) && !defined(__OHOS__)
-  // Never adopt another user's file or replace a link while saving credentials.
   struct stat previous {};
   if (lstat(target.c_str(), &previous) == 0) {
     if (!S_ISREG(previous.st_mode) || previous.st_uid != geteuid()) return false;
@@ -208,10 +204,8 @@ bool WriteFileAtomically(const std::filesystem::path &target,
 
   const std::filesystem::path temporary = TemporaryPathFor(target);
 #if defined(_WIN32)
-  FILE *file = _wfopen(temporary.c_str(), L"wb");
+  FILE* file = _wfopen(temporary.c_str(), L"wb");
 #elif defined(__linux__) && !defined(__OHOS__)
-  // Set permissions before writing any secret, including under umask(0000).
-  // Exclusive creation also prevents following/reusing a pre-existing temp file.
   const int fd = open(temporary.c_str(),
                       O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0) return false;
@@ -220,14 +214,14 @@ bool WriteFileAtomically(const std::filesystem::path &target,
     std::filesystem::remove(temporary, ec);
     return false;
   }
-  FILE *file = fdopen(fd, "wb");
+  FILE* file = fdopen(fd, "wb");
   if (!file) {
     close(fd);
     std::filesystem::remove(temporary, ec);
     return false;
   }
 #else
-  FILE *file = std::fopen(temporary.c_str(), "wb");
+  FILE* file = std::fopen(temporary.c_str(), "wb");
 #endif
   if (!file) {
     return false;
@@ -244,223 +238,94 @@ bool WriteFileAtomically(const std::filesystem::path &target,
   return true;
 }
 
-} // namespace
+bool NonZeroKey(const unsigned char* data, size_t size) {
+  for (size_t i = 0; i < size; ++i) {
+    if (data[i] != 0) return true;
+  }
+  return false;
+}
 
-SettingsManager::SettingsManager(GuiRuntime &owner) : owner_(owner) {}
+}  // namespace
 
-bool SettingsManager::ApplyHostIdentity(const std::string& identity, bool self_hosted) {
-  if (identity.size() != 16 || identity[9] != '@' ||
-      identity.substr(0, 9).find_first_not_of("0123456789") != std::string::npos)
+SettingsManager::SettingsManager(GuiRuntime& owner) : owner_(owner) {}
+
+bool SettingsManager::LoadHistoryCipherLocked() {
+  const std::filesystem::path root(owner_.cache_path_);
+  std::array<unsigned char, kHistoryCipherSize> raw{};
+  const auto cipher_path = root / kHistoryCipherFile;
+  if (ReadExactFile(cipher_path, raw.data(), raw.size())) {
+    std::memcpy(owner_.aes128_key_, raw.data(), 16);
+    std::memcpy(owner_.aes128_iv_, raw.data() + 16, 16);
+    return true;
+  }
+
+  // Migrate AES key/IV from legacy secure_cache*.enc if present so previously
+  // remembered LAN passwords and thumbnails remain decryptable.
+  credential_cache::CacheV3 v3{};
+  if (ReadExactFile(root / "secure_cache_v3.enc", &v3, sizeof(v3)) &&
+      credential_cache::Valid(v3) &&
+      NonZeroKey(v3.base.key, sizeof(v3.base.key))) {
+    std::memcpy(owner_.aes128_key_, v3.base.key, sizeof(owner_.aes128_key_));
+    std::memcpy(owner_.aes128_iv_, v3.base.iv, sizeof(owner_.aes128_iv_));
+    SaveHistoryCipherLocked();
+    return true;
+  }
+  credential_cache::CacheV2 v2{};
+  if (ReadExactFile(root / "secure_cache_v2.enc", &v2, sizeof(v2)) &&
+      NonZeroKey(v2.key, sizeof(v2.key))) {
+    std::memcpy(owner_.aes128_key_, v2.key, sizeof(owner_.aes128_key_));
+    std::memcpy(owner_.aes128_iv_, v2.iv, sizeof(owner_.aes128_iv_));
+    SaveHistoryCipherLocked();
+    return true;
+  }
+  credential_cache::CacheV1 v1{};
+  if (ReadExactFile(root / "secure_cache.enc", &v1, sizeof(v1)) &&
+      NonZeroKey(v1.key, sizeof(v1.key))) {
+    std::memcpy(owner_.aes128_key_, v1.key, sizeof(owner_.aes128_key_));
+    std::memcpy(owner_.aes128_iv_, v1.iv, sizeof(owner_.aes128_iv_));
+    SaveHistoryCipherLocked();
+    return true;
+  }
+
+  if (RAND_bytes(owner_.aes128_key_, sizeof(owner_.aes128_key_)) != 1 ||
+      RAND_bytes(owner_.aes128_iv_, sizeof(owner_.aes128_iv_)) != 1) {
+    LOG_ERROR("Failed to generate local history cipher key");
     return false;
-  std::lock_guard lock(cache_mutex_);
-  ActivateIdentity(identity.c_str(), self_hosted);
-  return SaveLocked() == 0;
+  }
+  return SaveHistoryCipherLocked();
+}
+
+bool SettingsManager::SaveHistoryCipherLocked() const {
+  std::array<unsigned char, kHistoryCipherSize> raw{};
+  std::memcpy(raw.data(), owner_.aes128_key_, 16);
+  std::memcpy(raw.data() + 16, owner_.aes128_iv_, 16);
+  return WriteFileAtomically(
+      std::filesystem::path(owner_.cache_path_) / kHistoryCipherFile,
+      raw.data(), raw.size());
 }
 
 int SettingsManager::Save() {
   std::lock_guard<std::mutex> lock(cache_mutex_);
-  return SaveLocked();
-}
-
-int SettingsManager::SaveLocked() {
-  CopyString(cache_v2_.client_id_with_password,
-             owner_.client_id_with_password_);
-  std::memcpy(cache_v2_.key, owner_.aes128_key_, sizeof(owner_.aes128_key_));
-  std::memcpy(cache_v2_.iv, owner_.aes128_iv_, sizeof(owner_.aes128_iv_));
-  CopyString(cache_v2_.self_hosted_id, owner_.self_hosted_id_);
-
-  cache_v3_.magic = credential_cache::kMagic;
-  cache_v3_.version = credential_cache::kVersion;
-  cache_v3_.base = cache_v2_;
-  cache_v3_.pending_identity[sizeof(cache_v3_.pending_identity) - 1] = '\0';
-  cache_v3_.pending_server_host[sizeof(cache_v3_.pending_server_host) - 1] =
-      '\0';
-  cache_v3_.pending_request_id[sizeof(cache_v3_.pending_request_id) - 1] =
-      '\0';
-  cache_v3_.checksum =
-      credential_cache::Checksum(&cache_v3_, offsetof(CacheV3, checksum));
-
-  if (!WriteFileAtomically(owner_.cache_path_ + "/secure_cache_v3.enc",
-                           &cache_v3_, sizeof(cache_v3_))) {
-    return -1;
-  }
-
-  if (!WriteFileAtomically(owner_.cache_path_ + "/secure_cache_v2.enc",
-                           &cache_v2_, sizeof(cache_v2_))) {
-    LOG_WARN("Failed to update legacy v2 credential cache");
-  }
-
-  // Keep writing the legacy cache while older installations may still read it.
-  CopyString(cache_v1_.client_id_with_password,
-             owner_.client_id_with_password_);
-  std::memcpy(cache_v1_.key, owner_.aes128_key_, sizeof(owner_.aes128_key_));
-  std::memcpy(cache_v1_.iv, owner_.aes128_iv_, sizeof(owner_.aes128_iv_));
-  if (!WriteFileAtomically(owner_.cache_path_ + "/secure_cache.enc",
-                           &cache_v1_, sizeof(cache_v1_))) {
-    LOG_WARN("Failed to update legacy v1 credential cache");
-  }
-
-  return owner_.PublishSharedIdentity() ? 0 : -1;
-}
-
-bool SettingsManager::ReadV3Locked() {
-  CacheV3 loaded{};
-#if defined(__linux__) && !defined(__OHOS__)
-  if (!ReadCredentialCache(owner_.cache_path_ + "/secure_cache_v3.enc",
-                           &loaded, sizeof(loaded))) {
-    return false;
-  }
-#else
-  std::ifstream cache_file(owner_.cache_path_ + "/secure_cache_v3.enc",
-                           std::ios::binary);
-  if (!cache_file) {
-    return false;
-  }
-
-  cache_file.read(reinterpret_cast<char *>(&loaded), sizeof(loaded));
-  if (cache_file.gcount() != static_cast<std::streamsize>(sizeof(loaded))) {
-    LOG_WARN("Ignore invalid v3 credential cache");
-    return false;
-  }
-#endif
-  if (!credential_cache::Valid(loaded)) {
-    LOG_WARN("Ignore invalid v3 credential cache");
-    return false;
-  }
-
-  loaded.base.client_id_with_password
-      [sizeof(loaded.base.client_id_with_password) - 1] = '\0';
-  loaded.base.self_hosted_id[sizeof(loaded.base.self_hosted_id) - 1] = '\0';
-  loaded.pending_identity[sizeof(loaded.pending_identity) - 1] = '\0';
-  loaded.pending_server_host[sizeof(loaded.pending_server_host) - 1] = '\0';
-  loaded.pending_request_id[sizeof(loaded.pending_request_id) - 1] = '\0';
-  cache_v3_ = loaded;
-  cache_v2_ = loaded.base;
-  return true;
-}
-
-bool SettingsManager::ReadV2Locked() {
-#if defined(__linux__) && !defined(__OHOS__)
-  if (!ReadCredentialCache(owner_.cache_path_ + "/secure_cache_v2.enc",
-                           &cache_v2_, sizeof(cache_v2_))) {
-    return false;
-  }
-#else
-  std::ifstream cache_v2_file(owner_.cache_path_ + "/secure_cache_v2.enc",
-                              std::ios::binary);
-  if (!cache_v2_file) {
-    return false;
-  }
-  cache_v2_file.read(reinterpret_cast<char *>(&cache_v2_), sizeof(cache_v2_));
-  if (cache_v2_file.gcount() !=
-      static_cast<std::streamsize>(sizeof(cache_v2_))) {
-    return false;
-  }
-#endif
-  cache_v2_
-      .client_id_with_password[sizeof(cache_v2_.client_id_with_password) - 1] =
-      '\0';
-  cache_v2_.self_hosted_id[sizeof(cache_v2_.self_hosted_id) - 1] = '\0';
-  return true;
-}
-
-std::string SettingsManager::ActiveIdentity() const {
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  return owner_.config_center_->IsSelfHosted()
-             ? cache_v2_.self_hosted_id
-             : cache_v2_.client_id_with_password;
+  return SaveHistoryCipherLocked() && owner_.PublishSharedIdentity() ? 0 : -1;
 }
 
 int SettingsManager::Load() {
-  std::unique_lock<std::mutex> lock(cache_mutex_);
+  std::lock_guard<std::mutex> lock(cache_mutex_);
 
 #if defined(__linux__) && !defined(__OHOS__)
-  // Migrate all generations in place, even when only v3 is used. A chmod
-  // failure must not turn a readable identity into a missing/invalid cache.
   RestrictCachePermissions(owner_.cache_path_, true);
-  for (const char *name : kCredentialCacheNames)
-    RestrictCachePermissions(std::filesystem::path(owner_.cache_path_) / name);
+  RestrictCachePermissions(
+      std::filesystem::path(owner_.cache_path_) / kHistoryCipherFile);
 #endif
 
-  const bool loaded_v3 = ReadV3Locked();
-  if (loaded_v3 || ReadV2Locked()) {
-    CopyString(owner_.client_id_with_password_,
-               cache_v2_.client_id_with_password);
-    CopyString(owner_.self_hosted_id_, cache_v2_.self_hosted_id);
-    std::memcpy(owner_.aes128_key_, cache_v2_.key, sizeof(cache_v2_.key));
-    std::memcpy(owner_.aes128_iv_, cache_v2_.iv, sizeof(cache_v2_.iv));
-    if (loaded_v3) {
-      LOG_INFO("Load settings from v3 cache file");
-    } else {
-      cache_v3_ = {};
-      SaveLocked();
-      LOG_INFO("Migrated settings from v2 to v3 cache file");
-    }
-  } else {
-#if defined(__linux__) && !defined(__OHOS__)
-    const bool loaded_v1 = ReadCredentialCache(
-        owner_.cache_path_ + "/secure_cache.enc", &cache_v1_, sizeof(cache_v1_));
-    if (!loaded_v1) {
-      // Permission/I/O errors throw above. Invalid existing files also must
-      // never trigger first-run identity generation or thumbnail deletion.
-      if (HasExistingCredentialCache(owner_.cache_path_))
-        CacheReadError(owner_.cache_path_, EINVAL);
-#else
-    std::ifstream cache_v1_file(owner_.cache_path_ + "/secure_cache.enc",
-                                std::ios::binary);
-    if (!cache_v1_file) {
-#endif
-      lock.unlock();
-
-      std::memset(owner_.password_saved_, 0, sizeof(owner_.password_saved_));
-      std::memset(owner_.aes128_key_, 0, sizeof(owner_.aes128_key_));
-      std::memset(owner_.aes128_iv_, 0, sizeof(owner_.aes128_iv_));
-      std::memset(owner_.self_hosted_id_, 0, sizeof(owner_.self_hosted_id_));
-
-      legacy_history_ =
-          std::make_shared<Thumbnail>(owner_.cache_path_ + "/thumbnails/");
-      legacy_history_->GetKeyAndIv(owner_.aes128_key_, owner_.aes128_iv_);
-
-      Save();
-      return -1;
-    }
-
-#if !defined(__linux__) || defined(__OHOS__)
-    cache_v1_file.read(reinterpret_cast<char *>(&cache_v1_), sizeof(cache_v1_));
-#endif
-    cache_v1_
-        .client_id_with_password[sizeof(cache_v1_.client_id_with_password) -
-                                 1] = '\0';
-
-    CopyString(cache_v2_.client_id_with_password,
-               cache_v1_.client_id_with_password);
-    std::memcpy(cache_v2_.key, cache_v1_.key, sizeof(cache_v1_.key));
-    std::memcpy(cache_v2_.iv, cache_v1_.iv, sizeof(cache_v1_.iv));
-    std::memset(cache_v2_.self_hosted_id, 0, sizeof(cache_v2_.self_hosted_id));
-
-    CopyString(owner_.client_id_with_password_,
-               cache_v1_.client_id_with_password);
-    std::memset(owner_.self_hosted_id_, 0, sizeof(owner_.self_hosted_id_));
-    std::memcpy(owner_.aes128_key_, cache_v1_.key, sizeof(cache_v1_.key));
-    std::memcpy(owner_.aes128_iv_, cache_v1_.iv, sizeof(cache_v1_.iv));
-
-    cache_v3_ = {};
-    SaveLocked();
-    LOG_INFO("Migrated settings from v1 to v3 cache file");
+  if (!LoadHistoryCipherLocked()) {
+    LOG_WARN("History cipher unavailable; remembered LAN credentials may fail");
   }
 
-  lock.unlock();
-
-  ActivateCachedPublicIdentity();
-
-  legacy_history_ =
-      std::make_shared<Thumbnail>(owner_.cache_path_ + "/thumbnails/",
-                                  owner_.aes128_key_, owner_.aes128_iv_);
-
-  owner_.language_button_value_ = static_cast<int>(owner_.config_center_->GetLanguage());
+  owner_.language_button_value_ =
+      static_cast<int>(owner_.config_center_->GetLanguage());
   owner_.video_encode_format_button_value_ =
       static_cast<int>(owner_.config_center_->GetVideoEncodeFormat());
-  owner_.enable_self_hosted_ = owner_.config_center_->IsSelfHosted();
   owner_.enable_autostart_ = owner_.config_center_->IsEnableAutostart();
   owner_.enable_daemon_ = owner_.config_center_->IsEnableDaemon();
 #if _WIN32 && CROSSDESK_PORTABLE
@@ -478,339 +343,112 @@ int SettingsManager::Load() {
   owner_.language_button_value_last_ = owner_.language_button_value_;
   owner_.video_encode_format_button_value_last_ =
       owner_.video_encode_format_button_value_;
-  owner_.enable_self_hosted_last_ = owner_.enable_self_hosted_;
   owner_.enable_autostart_last_ = owner_.enable_autostart_;
 
-  LOG_INFO("Load settings from cache file");
+  LOG_INFO("Loaded desktop settings");
   return 0;
 }
 
-bool SettingsManager::LoadCachedSelfHostedIdentity() {
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  if ((!ReadV3Locked() && !ReadV2Locked()) ||
-      cache_v2_.self_hosted_id[0] == '\0') {
-    std::memset(owner_.self_hosted_id_, 0, sizeof(owner_.self_hosted_id_));
-    std::memset(owner_.client_id_, 0, sizeof(owner_.client_id_));
-    std::memset(owner_.password_saved_, 0, sizeof(owner_.password_saved_));
-    return false;
+bool SettingsManager::ImportServerHistory(const std::filesystem::path& source_dir) {
+  if (!std::filesystem::is_directory(source_dir)) return true;
+  const std::filesystem::path root(owner_.cache_path_);
+  Thumbnail destination((root / "thumbnails").string(), owner_.aes128_key_,
+                        owner_.aes128_iv_);
+  Thumbnail source((source_dir / "thumbnails").string(), owner_.aes128_key_,
+                   owner_.aes128_iv_);
+  std::vector<std::pair<std::string, Thumbnail::RecentConnection>> records;
+  if (source.LoadThumbnail(records) == 0) {
+    for (const auto& [_, record] : records) {
+      const auto src_json =
+          source_dir / "thumbnails" / (record.remote_id + ".json");
+      if (!std::filesystem::exists(src_json)) continue;
+      destination.ImportRecord(record, std::filesystem::last_write_time(src_json));
+      const auto src_png = source_dir / "thumbnails" / (record.remote_id + ".png");
+      const auto dst_png = root / "thumbnails" / (record.remote_id + ".png");
+      if (std::filesystem::exists(src_png) && !std::filesystem::exists(dst_png)) {
+        std::error_code ec;
+        std::filesystem::copy_file(src_png, dst_png, ec);
+      }
+    }
   }
 
-  CopyString(owner_.self_hosted_id_, cache_v2_.self_hosted_id);
-  const char *at_pos = std::strchr(owner_.self_hosted_id_, '@');
-  if (at_pos == nullptr) {
-    CopyString(owner_.client_id_, owner_.self_hosted_id_);
-    std::memset(owner_.password_saved_, 0, sizeof(owner_.password_saved_));
-  } else {
-    const std::string id(owner_.self_hosted_id_,
-                         at_pos - owner_.self_hosted_id_);
-    CopyString(owner_.client_id_, id.c_str());
-    CopyString(owner_.password_saved_, at_pos + 1);
-  }
-  return true;
-}
-
-bool SettingsManager::ActivateCachedPublicIdentity() {
-  if (owner_.client_id_with_password_[0] == '\0') {
-    std::memset(owner_.client_id_, 0, sizeof(owner_.client_id_));
-    std::memset(owner_.password_saved_, 0, sizeof(owner_.password_saved_));
-    return false;
+  Aliases source_aliases, aliases;
+  if (ReadAliases(source_dir / "recent_connection_aliases.json", source_aliases) == 0 &&
+      ReadAliases(root / "recent_connection_aliases.json", aliases) == 0 &&
+      !source_aliases.empty()) {
+    aliases.merge(source_aliases);
+    WriteAliases(root / "recent_connection_aliases.json", aliases);
   }
 
-  const char *at_pos = std::strchr(owner_.client_id_with_password_, '@');
-  if (at_pos == nullptr) {
-    CopyString(owner_.client_id_, owner_.client_id_with_password_);
-    std::memset(owner_.password_saved_, 0, sizeof(owner_.password_saved_));
-  } else {
-    const std::string id(owner_.client_id_with_password_,
-                         at_pos - owner_.client_id_with_password_);
-    CopyString(owner_.client_id_, id.c_str());
-    CopyString(owner_.password_saved_, at_pos + 1);
-  }
-  return owner_.client_id_[0] != '\0';
-}
-
-void SettingsManager::ActivateIdentity(const char *identity,
-                                       bool self_hosted) {
-  if (!identity) {
-    return;
-  }
-
-  if (self_hosted) {
-    CopyString(owner_.self_hosted_id_, identity);
-  } else {
-    CopyString(owner_.client_id_with_password_, identity);
-  }
-
-  const char *at_pos = std::strchr(identity, '@');
-  if (at_pos == nullptr) {
-    CopyString(owner_.client_id_, identity);
-    std::memset(owner_.password_saved_, 0, sizeof(owner_.password_saved_));
-    return;
-  }
-
-  const std::string id(identity, at_pos - identity);
-  CopyString(owner_.client_id_, id.c_str());
-  CopyString(owner_.password_saved_, at_pos + 1);
-}
-
-bool SettingsManager::StagePendingPasswordChange(
-    const std::string &identity, bool self_hosted,
-    const std::string &server_host, int server_port,
-    const std::string &request_id) {
-  if (identity.empty() || identity.size() >= sizeof(cache_v3_.pending_identity) ||
-      server_host.empty() ||
-      server_host.size() >= sizeof(cache_v3_.pending_server_host) ||
-      server_port <= 0 || request_id.empty() ||
-      request_id.size() >= sizeof(cache_v3_.pending_request_id)) {
-    return false;
-  }
-
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  if (cache_v3_.pending_identity[0] != '\0' &&
-      (cache_v3_.pending_self_hosted != self_hosted ||
-       cache_v3_.pending_server_port != server_port ||
-       server_host != cache_v3_.pending_server_host ||
-       request_id != cache_v3_.pending_request_id)) {
-    LOG_WARN("Refuse to overwrite an unresolved password change");
-    return false;
-  }
-  const CacheV3 previous = cache_v3_;
-  CopyString(cache_v3_.pending_identity, identity.c_str());
-  CopyString(cache_v3_.pending_server_host, server_host.c_str());
-  cache_v3_.pending_server_port = server_port;
-  cache_v3_.pending_self_hosted = self_hosted;
-  CopyString(cache_v3_.pending_request_id, request_id.c_str());
-  if (SaveLocked() != 0) {
-    cache_v3_ = previous;
-    return false;
+  const auto src_wall = source_dir / "deskhub.json";
+  const auto dst_wall = root / "deskhub.json";
+  if (std::filesystem::exists(src_wall)) {
+    gallery::Workspace source_ws, dest_ws;
+    if (source_ws.Load(src_wall) && dest_ws.Load(dst_wall)) {
+      dest_ws.lan_endpoints.merge(source_ws.lan_endpoints);
+      for (const auto& id : source_ws.Ids()) {
+        std::vector<std::string> groups;
+        for (const auto& m : source_ws.members) {
+          if (m.id == id && !m.group.empty()) groups.push_back(m.group);
+        }
+        if (groups.empty()) dest_ws.Add(id);
+        else {
+          for (const auto& g : groups) dest_ws.Add(id, g);
+        }
+      }
+      dest_ws.Save(dst_wall);
+    }
   }
   return true;
-}
-
-std::string SettingsManager::PendingPasswordChangeIdentity(
-    bool self_hosted, const std::string &server_host, int server_port,
-    std::string* request_id) const {
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  if (request_id) request_id->clear();
-  if (cache_v3_.pending_identity[0] == '\0' ||
-      cache_v3_.pending_self_hosted != self_hosted ||
-      cache_v3_.pending_server_port != server_port ||
-      server_host != cache_v3_.pending_server_host) {
-    return {};
-  }
-  if (request_id) *request_id = cache_v3_.pending_request_id;
-  return cache_v3_.pending_identity;
-}
-
-bool SettingsManager::PromotePendingPasswordChange() {
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  if (cache_v3_.pending_identity[0] == '\0') {
-    return true;
-  }
-
-  const CacheV3 previous = cache_v3_;
-  const std::string identity = cache_v3_.pending_identity;
-  const bool self_hosted = cache_v3_.pending_self_hosted;
-  ActivateIdentity(identity.c_str(), self_hosted);
-  std::memset(cache_v3_.pending_identity, 0,
-              sizeof(cache_v3_.pending_identity));
-  std::memset(cache_v3_.pending_server_host, 0,
-              sizeof(cache_v3_.pending_server_host));
-  cache_v3_.pending_server_port = 0;
-  cache_v3_.pending_self_hosted = false;
-  std::memset(cache_v3_.pending_request_id, 0,
-              sizeof(cache_v3_.pending_request_id));
-  if (SaveLocked() != 0) {
-    // The already-durable pending credential remains the recovery source on
-    // disk. Keep it in memory as well so a reconnect in this process retries
-    // the credential that the server has accepted.
-    cache_v3_ = previous;
-    return false;
-  }
-  return true;
-}
-
-bool SettingsManager::ClearPendingPasswordChange() {
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  if (cache_v3_.pending_identity[0] == '\0') {
-    return true;
-  }
-
-  const CacheV3 previous = cache_v3_;
-  std::memset(cache_v3_.pending_identity, 0,
-              sizeof(cache_v3_.pending_identity));
-  std::memset(cache_v3_.pending_server_host, 0,
-              sizeof(cache_v3_.pending_server_host));
-  cache_v3_.pending_server_port = 0;
-  cache_v3_.pending_self_hosted = false;
-  std::memset(cache_v3_.pending_request_id, 0,
-              sizeof(cache_v3_.pending_request_id));
-  if (SaveLocked() != 0) {
-    cache_v3_ = previous;
-    return false;
-  }
-  return true;
-}
-
-void SettingsManager::PersistSelfHostedIdentity(const char *client_id) {
-  if (!client_id) {
-    return;
-  }
-
-  std::lock_guard<std::mutex> lock(cache_mutex_);
-  CopyString(owner_.self_hosted_id_, client_id);
-  if (SaveLocked() != 0) {
-    LOG_ERROR("Failed to persist self-hosted identity atomically");
-  }
-}
-
-std::filesystem::path SettingsManager::ConfiguredHistoryDirectory() const {
-  const auto [_, address, port] = GetSignalServerSettings(*owner_.config_center_);
-  return std::filesystem::path(owner_.cache_path_) / "recent_servers" /
-         Thumbnail::Digest(HistoryServerEndpoint(address, port));
 }
 
 bool SettingsManager::UpgradeHistory() try {
-  // The desktop client holds the single-instance guard throughout startup.
-  // Commit the owner before moving anything so an interrupted upgrade can
-  // resume even when the configured server has since changed.
-  const auto current = ConfiguredHistoryDirectory();
-  const auto servers = current.parent_path();
-  std::filesystem::create_directories(servers);
-  const auto marker = servers / "upgrade.json";
-  nlohmann::json state;
-  if (std::filesystem::exists(marker)) {
-    std::ifstream(marker) >> state;
-    if (state.at("complete").get<bool>()) return true;
-  } else {
-    state = {{"owner", current.filename().string()}, {"complete", false}};
-    if (!gallery::WriteAtomically(marker, state.dump())) {
-      LOG_ERROR("Could not record the original history server");
-      return false;
-    }
+  const std::filesystem::path root(owner_.cache_path_);
+  const auto servers_dir = root / "recent_servers";
+  if (!std::filesystem::is_directory(servers_dir)) return true;
+  const auto marker = root / "lan_history_migrated.json";
+  if (std::filesystem::exists(marker)) return true;
+
+  const auto default_server_dir =
+      servers_dir / Thumbnail::Digest("api.crossdesk.cn:9099");
+  ImportServerHistory(default_server_dir);
+  for (const auto& entry : std::filesystem::directory_iterator(servers_dir)) {
+    if (!entry.is_directory() || entry.path() == default_server_dir) continue;
+    ImportServerHistory(entry.path());
   }
-  const auto owner = state.at("owner").get<std::string>();
-  if (owner.size() != 64 || owner.find_first_not_of("0123456789abcdef") != std::string::npos)
-    throw std::runtime_error("Invalid history server in upgrade marker");
-  if (MoveLegacyHistory(servers / owner)) {
-    state["complete"] = true;
-    if (gallery::WriteAtomically(marker, state.dump())) return true;
-  }
-  LOG_WARN("History upgrade incomplete; will retry for the original server on next launch");
+  gallery::WriteAtomically(marker, R"({"complete":true})");
   return true;
 } catch (const std::exception& error) {
-  LOG_WARN("Could not upgrade recent history: {}", error.what());
+  LOG_WARN("Could not migrate legacy server history: {}", error.what());
   return false;
 }
 
-bool SettingsManager::MoveLegacyHistory(const std::filesystem::path& directory) {
-  const std::filesystem::path root(owner_.cache_path_);
-  Thumbnail destination((directory / "thumbnails").string(), owner_.aes128_key_, owner_.aes128_iv_);
-  // Older versions encoded the entire record in the screenshot filename.
-  if (legacy_history_->SetSavePreviews(false) != 0) return false;
-  std::vector<std::pair<std::string, Thumbnail::RecentConnection>> records;
-  if (legacy_history_->LoadThumbnail(records) != 0) return false;
-
-  const auto alias_file = "recent_connection_aliases.json";
-  Aliases source_aliases, aliases;
-  if (ReadAliases(root / alias_file, source_aliases) != 0 ||
-      ReadAliases(directory / alias_file, aliases) != 0) return false;
-  for (auto& [source_id, record] : records) {
-    source_id = record.remote_id;
-    if (record.lan.address.empty()) continue;
-    if (lan::IsIpAddress(record.lan.address))
-      record.lan.address = lan::NormalizeAddress(record.lan.address);
-    record.remote_id = Thumbnail::LanRecordId(record.lan.address, record.lan.port);
-    if (source_id == record.remote_id) continue;
-    if (auto alias = source_aliases.extract(source_id)) {
-      alias.key() = record.remote_id;
-      source_aliases.insert(std::move(alias));
-    }
-  }
-  if (!source_aliases.empty()) {
-    aliases.merge(source_aliases);
-    if (WriteAliases(directory / alias_file, aliases) != 0) return false;
-    std::filesystem::remove(root / alias_file);
-  }
-
-  // LoadThumbnail returns newest first. Keep an existing destination record
-  // on retry, including when multiple legacy LAN IDs resolve to one endpoint.
-  for (const auto& [old_id, record] : records) {
-    const auto source = root / "thumbnails" / (old_id + ".json");
-    const auto target = directory / "thumbnails" / (record.remote_id + ".json");
-    if (old_id == record.remote_id && !std::filesystem::exists(target)) {
-      std::filesystem::rename(source, target);
-    } else {
-      if (!destination.ImportRecord(record, std::filesystem::last_write_time(source))) return false;
-      std::filesystem::remove(source);
-    }
-  }
-
-  const auto wall = root / "deskhub.json";
-  if (std::filesystem::exists(wall)) {
-    gallery::Workspace legacy;
-    if (!legacy.Load(wall)) return false;
-    const auto target = directory / "deskhub.json";
-    if (!std::filesystem::exists(target)) {
-      if (!legacy.Save(target)) return false;
-    } else if (!legacy.members.empty()) {
-      gallery::Workspace existing;
-      if (!existing.Load(target)) return false;
-      std::map<std::string, std::vector<std::string>> groups;
-      for (const auto& member : legacy.members) groups[member.id].push_back(member.group);
-      for (const auto& [id, names] : groups)
-        if (!existing.HasAssignments(id)) existing.SetGroups(id, names);
-      existing.lan_endpoints.merge(legacy.lan_endpoints);
-      for (const auto& id : legacy.Ids()) existing.Add(id);
-      if (!existing.Save(target)) return false;
-    }
-    gallery::Workspace preferences;
-    preferences.stream_settings = legacy.stream_settings;
-    if (!preferences.Save(wall)) return false;
-  }
-  return true;
-}
-
-bool SettingsManager::SelectHistoryServer() {
-  const auto directory = ConfiguredHistoryDirectory();
-  if (directory == history_directory_) return false;
-  auto& store = history_stores_[directory];
-  if (!store) {
-    store = std::make_shared<Thumbnail>((directory / "thumbnails").string(),
-                                        owner_.aes128_key_, owner_.aes128_iv_);
-    store->SetSavePreviews(owner_.config_center_->IsSaveRemotePreviews());
-  }
-  owner_.thumbnail_ = store;
+bool SettingsManager::InitializeHistory() {
+  const auto directory = std::filesystem::path(owner_.cache_path_);
   history_directory_ = directory;
-  ReadAliases(directory / "recent_connection_aliases.json", recent_connection_aliases_);
+  history_store_ = std::make_shared<Thumbnail>(
+      (directory / "thumbnails").string(), owner_.aes128_key_,
+      owner_.aes128_iv_);
+  history_store_->SetSavePreviews(owner_.config_center_->IsSaveRemotePreviews());
+  owner_.thumbnail_ = history_store_;
+  ReadAliases(directory / "recent_connection_aliases.json",
+              recent_connection_aliases_);
   return true;
 }
 
 void SettingsManager::ApplyPreviewPreference() {
   const bool enabled = owner_.config_center_->IsSaveRemotePreviews();
   if (save_previews_ == enabled) return;
-  // Directories that have not been opened in this process must also be cleared.
-  bool success = true;
-  if (!enabled) {
-    for (const auto& entry : std::filesystem::directory_iterator(history_directory_.parent_path())) {
-      if (!entry.is_directory() || !std::filesystem::is_directory(entry.path() / "thumbnails"))
-        continue;
-      auto& store = history_stores_[entry.path()];
-      if (!store) store = std::make_shared<Thumbnail>((entry.path() / "thumbnails").string(),
-                                                      owner_.aes128_key_, owner_.aes128_iv_);
-    }
-  }
-  for (const auto& [_, store] : history_stores_)
-    success &= store->SetSavePreviews(enabled) == 0;
-  if (!enabled) success &= legacy_history_->SetSavePreviews(false) == 0;
-  if (success) save_previews_ = enabled;
-  else {
+  if (history_store_ && history_store_->SetSavePreviews(enabled) == 0) {
+    save_previews_ = enabled;
+  } else {
     save_previews_.reset();
-    LOG_ERROR("Failed to clear saved remote previews");
+    LOG_ERROR("Failed to apply saved remote preview preference");
   }
 }
 
-int SettingsManager::ReadAliases(const std::filesystem::path& path, Aliases& result) {
+int SettingsManager::ReadAliases(const std::filesystem::path& path,
+                                 Aliases& result) {
   result.clear();
   std::ifstream alias_file(path);
   if (!alias_file.good()) {
@@ -823,7 +461,7 @@ int SettingsManager::ReadAliases(const std::filesystem::path& path, Aliases& res
     nlohmann::json alias_json;
     alias_file >> alias_json;
 
-    const nlohmann::json *aliases = &alias_json;
+    const nlohmann::json* aliases = &alias_json;
     if (alias_json.contains("aliases") && alias_json["aliases"].is_object()) {
       aliases = &alias_json["aliases"];
     }
@@ -841,7 +479,7 @@ int SettingsManager::ReadAliases(const std::filesystem::path& path, Aliases& res
         }
       }
     }
-  } catch (const std::exception &e) {
+  } catch (const std::exception& e) {
     LOG_WARN("Load recent connection aliases failed: {}", e.what());
     return -1;
   }
@@ -849,13 +487,15 @@ int SettingsManager::ReadAliases(const std::filesystem::path& path, Aliases& res
 }
 
 int SettingsManager::SaveRecentConnectionAliases() const {
-  return WriteAliases(history_directory_ / "recent_connection_aliases.json", recent_connection_aliases_);
+  return WriteAliases(history_directory_ / "recent_connection_aliases.json",
+                      recent_connection_aliases_);
 }
 
-int SettingsManager::WriteAliases(const std::filesystem::path& path, const Aliases& aliases) {
+int SettingsManager::WriteAliases(const std::filesystem::path& path,
+                                  const Aliases& aliases) {
   nlohmann::json alias_json;
   alias_json["aliases"] = nlohmann::json::object();
-  for (const auto &[remote_id, alias] : aliases) {
+  for (const auto& [remote_id, alias] : aliases) {
     if (!remote_id.empty() && !alias.empty()) {
       alias_json["aliases"][remote_id] = alias;
     }
@@ -865,7 +505,7 @@ int SettingsManager::WriteAliases(const std::filesystem::path& path, const Alias
 }
 
 std::string SettingsManager::RecentConnectionDisplayName(
-    const Thumbnail::RecentConnection &connection) const {
+    const Thumbnail::RecentConnection& connection) const {
   const auto alias_it = recent_connection_aliases_.find(connection.remote_id);
   if (alias_it != recent_connection_aliases_.end() &&
       !alias_it->second.empty()) {
@@ -881,15 +521,15 @@ std::string SettingsManager::RecentConnectionDisplayName(
   return connection.remote_id;
 }
 
-void SettingsManager::SetRecentConnectionAlias(const std::string &remote_id,
-                                               const std::string &alias) {
+void SettingsManager::SetRecentConnectionAlias(const std::string& remote_id,
+                                               const std::string& alias) {
   if (!remote_id.empty()) {
     recent_connection_aliases_[remote_id] = alias;
   }
 }
 
-void SettingsManager::EraseRecentConnectionAlias(const std::string &remote_id) {
+void SettingsManager::EraseRecentConnectionAlias(const std::string& remote_id) {
   recent_connection_aliases_.erase(remote_id);
 }
 
-} // namespace crossdesk
+}  // namespace crossdesk

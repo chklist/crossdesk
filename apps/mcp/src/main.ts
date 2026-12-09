@@ -59,13 +59,11 @@ async function setup(store: DeviceStore, view?: string) {
     );
     const name = await question("设备别名：");
     const previous = config.devices.find((d) => d.alias === name);
-    const device = previous?.device_id ?? (await question("9 位设备 ID："));
-    const server =
-      previous?.server ??
-      ((await question(`服务器 [${config.server}]：`)) || config.server);
+    const endpoint = previous?.endpoint ?? (await question("IP 或域名（如 192.168.1.20:52888）："));
     const port =
       previous?.port ??
-      Number((await question(`端口 [${config.port}]：`)) || config.port);
+      Number((await question(`默认端口 [${config.port}]：`)) || config.port);
+    const fp = previous?.fingerprint ?? (await question("TLS 指纹（可选，留空跳过）："));
     const permission = await question(
       "允许未来自动连接？[n / observe / control]：",
     );
@@ -84,17 +82,17 @@ async function setup(store: DeviceStore, view?: string) {
       }
     }
     parse(uiConnect, {
-      device_id: device,
+      endpoint,
       label: name,
-      server,
       port,
+      ...(fp ? { fingerprint: fp } : {}),
       password,
     });
     const d: Device = {
       alias: name,
-      device_id: device,
-      server,
+      endpoint,
       port,
+      ...(fp ? { fingerprint: fp } : {}),
       ...(permission === "observe" || permission === "control"
         ? { authorization: permission }
         : {}),

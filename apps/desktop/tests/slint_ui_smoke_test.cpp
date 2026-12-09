@@ -2,7 +2,6 @@
 #include "application/window_presentation.h"
 #include "fa_solid_900.h"
 #include "features/gallery/gallery_window_state.h"
-#include "ui/release_notes_text.h"
 #include "ui/ui_localization.h"
 
 #include <slint-platform.h>
@@ -160,7 +159,7 @@ bool ConfigureDocumentationDemo(
   window->set_recent_connections(
       std::make_shared<slint::VectorModel<crossdesk::ui::RecentConnection>>(
           std::move(connections)));
-  window->set_signal_connected(true);
+  window->set_lan_listening(true);
 #if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
   window->set_privacy_setting_available(true);
 #endif
@@ -178,11 +177,7 @@ bool HasNonEmptyEnvironmentVariable(const char *name) {
 void ResetMainCaptureState(
     const slint::ComponentHandle<crossdesk::ui::MainWindow> &window) {
   window->set_settings_open(false);
-  window->set_self_host_settings_open(false);
   window->set_about_open(false);
-  window->set_update_open(false);
-  window->set_update_available(false);
-  window->set_update_check_status(crossdesk::ui::UpdateCheckStatus::Idle);
   window->set_reset_password_open(false);
   window->set_reset_password_invalid(false);
   window->set_new_password_input("");
@@ -199,6 +194,8 @@ void ResetMainCaptureState(
   window->set_connection_pending(false);
   window->set_connection_password_required(false);
   window->set_connection_validating(false);
+  window->set_lan_open(false);
+  window->set_lan_access_password("");
   window->set_permission_dialog_open(false);
   window->set_screen_recording_granted(true);
   window->set_accessibility_granted(true);
@@ -238,10 +235,6 @@ void ConfigureMainCapturePage(
   if (options.page == "settings" || options.page == "settings-scroll-hover" ||
       options.page == "settings-scrolled" || options.page == "settings-scroll-drag") {
     window->set_settings_open(true);
-  } else if (options.page == "main-menu-badges") {
-    window->set_announcement_unread(4);
-    window->set_update_available(true);
-    window->set_update_open(false);
   } else if (options.page == "settings-deskhub" ||
              options.page == "settings-deskhub-error") {
     window->set_settings_open(true);
@@ -252,70 +245,9 @@ void ConfigureMainCapturePage(
               "无法保存设置，请重试。", "Unable to save settings. Please try again.",
               "Не удалось сохранить настройки. Повторите попытку."));
     }
-  } else if (options.page == "self-hosted") {
-    window->set_settings_open(true);
-    window->set_self_host_settings_open(true);
-  } else if (options.page == "about" || options.page == "about-checking" ||
-             options.page == "about-failed" || options.page == "about-update") {
+  } else if (options.page == "about") {
     window->set_current_version("v1.3.5-1-20260924");
     window->set_about_open(true);
-    window->set_update_check_status(crossdesk::ui::UpdateCheckStatus::UpToDate);
-    if (options.page == "about-checking") {
-      window->set_update_check_status(crossdesk::ui::UpdateCheckStatus::Checking);
-    } else if (options.page == "about-failed" || options.page == "about-update") {
-      window->set_update_available(true);
-      window->set_latest_version("v1.3.6-1-20260924");
-      window->set_update_check_status(options.page == "about-failed"
-          ? crossdesk::ui::UpdateCheckStatus::Failed
-          : crossdesk::ui::UpdateCheckStatus::Available);
-    }
-  } else if (options.page == "update" || options.page == "update-scrolled" ||
-             options.page == "update-short") {
-    window->set_update_available(true);
-    window->set_latest_version("v1.6.1-20261010");
-    window->set_release_name("CrossDesk Preview");
-    window->set_release_date("2026-10-10");
-    // Illustrative notes exercise the production Markdown parser and wrapping,
-    // including enough content to inspect both ends of the scrolling viewport.
-    const char *notes[] = {
-        "**新增功能与改进**\n\n"
-        "1. 增强信令快速重连与连接恢复能力；桌面端配置修改无需重新连接信令服务。\n"
-        "2. Windows 安装版新增登录前远程控制支持，被控端可随系统启动，在尚未登录时接受远程连接。\n"
-        "3. Linux 提供普通版与 Xfce 虚拟桌面版独立安装包，普通版不再强制安装 Xfce 和 Xvfb。\n"
-        "4. 被控端会话窗口改为紧凑的屏幕边缘状态栏。\n"
-        "5. 完善 iOS / Android 原生控制端，优化远程画面、触控与外接键鼠体验。\n\n"
-        "**问题修复**\n\n"
-        "6. 修复连接中断后的状态显示，改善高分辨率屏幕上的文字与按钮边界。\n"
-        "7. 统一窗口、输入框与按钮的圆角，优化更新提示与长文本滚动体验。",
-        "**Features and improvements**\n\n"
-        "1. Improve signaling reconnection and session recovery. Desktop configuration changes no longer require reconnecting to the signaling service.\n"
-        "2. Add remote control before Windows sign-in, allowing the installed client to accept connections when the system starts.\n"
-        "3. Provide separate Linux packages for standard installations and Xfce virtual desktops.\n"
-        "4. Replace the controlled session window with a compact status bar at the edge of the screen.\n"
-        "5. Improve the native iOS and Android clients, including video, touch, and external keyboard and mouse support.\n\n"
-        "**Fixes**\n\n"
-        "6. Correct connection status after interruptions and improve text and control borders on high resolution displays.\n"
-        "7. Unify corner radii and improve update notifications and scrolling for long release notes.",
-        "**Новые возможности и улучшения**\n\n"
-        "1. Улучшено восстановление соединения. Изменение настроек больше не требует повторного подключения к серверу сигнализации.\n"
-        "2. Добавлено удалённое управление Windows до входа пользователя в систему.\n"
-        "3. Подготовлены отдельные пакеты Linux для стандартной установки и виртуальных рабочих столов Xfce.\n"
-        "4. Окно управляемого сеанса заменено компактной строкой состояния у края экрана.\n"
-        "5. Улучшены клиенты iOS и Android, работа с сенсорным экраном, внешней клавиатурой и мышью.\n\n"
-        "**Исправления**\n\n"
-        "6. Исправлено отображение состояния после обрыва соединения, улучшена читаемость на экранах высокого разрешения.\n"
-        "7. Унифицированы скругления элементов и улучшена прокрутка длинных описаний обновлений."};
-    std::vector<crossdesk::ui::ReleaseNoteBlock> blocks;
-    for (const auto &parsed : crossdesk::release_notes_text::Parse(notes[language])) {
-      crossdesk::ui::ReleaseNoteBlock block{};
-      block.content = parsed.content;
-      block.section_gap = parsed.section_gap;
-      blocks.push_back(std::move(block));
-      if (options.page == "update-short" && blocks.size() == 2) break;
-    }
-    window->set_release_note_blocks(
-        std::make_shared<slint::VectorModel<crossdesk::ui::ReleaseNoteBlock>>(blocks));
-    window->set_update_open(true);
   } else if (options.page == "reset-password") {
     window->set_reset_password_open(true);
   } else if (options.page == "reset-password-invalid") {
@@ -429,7 +361,6 @@ int RunCaptureMode(
     slint::ComponentHandle<crossdesk::ui::MainWindow> &window,
     slint::ComponentHandle<crossdesk::ui::StreamWindow> &stream,
     slint::ComponentHandle<crossdesk::ui::ServerWindow> &server) {
-  window->on_format_remote_id([](slint::SharedString id) { return id; });
   ConfigureMainCapturePage(window, options);
   if (!ConfigureDocumentationDemo(window, options)) {
     return 8;
@@ -485,8 +416,7 @@ int RunCaptureMode(
             "请输入完整的 9 位设备 ID", "Enter a complete 9-digit device ID",
             "Введите полный ID устройства из 9 цифр"));
   } else if (options.page == "main-offline") {
-    window->set_signal_connected(false);
-    window->set_password_visible(false);
+    window->set_lan_listening(false);
     const auto connections = window->get_recent_connections();
     for (size_t index = 0; index < connections->row_count(); ++index) {
       auto device = connections->row_data(index).value();
@@ -520,11 +450,6 @@ int RunCaptureMode(
     if (options.page == "stream-video-settings") {
       stream->set_video_settings_enabled(true);
       stream->set_video_menu_open(true);
-    }
-    if (options.page == "stream-update" || options.page == "stream-update-legacy") {
-      stream->set_remote_update_visible(true);
-      stream->on_dismiss_remote_update(
-          [stream] { stream->set_remote_update_visible(false); });
     }
     window->hide();
     stream->show();
@@ -672,7 +597,7 @@ bool VerifyMainWindowGeometry() {
     crossdesk::gallery::WindowState placement;
     const float width = component->get_minimum_window_width();
     const float height = component->get_minimum_window_height();
-    if (width != 640.0f || height != 472.0f) return false;
+    if (width != 836.0f || height != 520.0f) return false;
     if (restore) {
       placement.BeginRestore();
       placement.PrepareForShow(
@@ -727,52 +652,57 @@ bool VerifyWorkbenchActions() {
     window->window().dispatch_pointer_release_event(
         position, slint::PointerEventButton::Left);
   };
-  int copies = 0, visibility_changes = 0, refreshes = 0, connections = 0;
+  int copies = 0, refreshes = 0, connections = 0;
   bool gallery_opened = false;
-  window->on_copy_local_id([&] { ++copies; return true; });
-  window->on_toggle_password_visibility([&] { ++visibility_changes; });
-  window->on_refresh_password([&] { ++refreshes; });
+  window->set_lan_interfaces(
+      std::make_shared<slint::VectorModel<slint::SharedString>>(
+          std::vector<slint::SharedString>{"192.168.1.10"}));
+  window->set_lan_interface_labels(window->get_lan_interfaces());
+  window->set_lan_listener_ip("192.168.1.10");
+  window->set_lan_listener_port("52888");
+  window->set_lan_new_password("123456");
+  window->on_lan_copy_text([&](slint::SharedString) { ++copies; return true; });
+  window->on_lan_reset_password([&] { ++refreshes; });
   window->on_open_gallery([&] { gallery_opened = true; });
-  window->set_remote_id_input("987 654 321");
-  window->on_connect_requested([&](slint::SharedString id) {
-    if (id == "987 654 321") ++connections;
+  window->set_remote_id_input("192.168.1.20:52888");
+  window->on_lan_prepare_connect([&](slint::SharedString endpoint, bool) {
+    if (endpoint == "192.168.1.20:52888") ++connections;
+    return slint::SharedString("Invalid LAN endpoint");
   });
-  click(width / 2 - 48, 150);
-  click(width / 2 - 98, 184);
-  click(width / 2 - 68, 184);
-  click(width / 2 - 38, 184);
-  if (copies != 1 || visibility_changes != 1 || refreshes != 1 ||
+  click(462, 168);
+  click(426, 202);
+  click(456, 202);
+  click(486, 202);
+  if (copies != 1 || refreshes != 1 ||
       !window->get_reset_password_open()) return false;
   window->set_reset_password_open(false);
-  window->set_password_change_pending(true);
-  click(width / 2 - 68, 184);
-  click(width / 2 - 38, 184);
+  window->set_lan_password_pending(true);
+  click(456, 202);
+  click(486, 202);
   if (refreshes != 1 || window->get_reset_password_open()) return false;
-  click(width * 0.75f - 6, 216);
+  click(674, 234);
   // Space activates the focused primary button; pending state blocks repeats.
   window->window().dispatch_key_press_event(" ");
   window->window().dispatch_key_release_event(" ");
   if (connections != 2) return false;
-  window->set_connection_pending(true);
-  click(width * 0.75f - 6, 216);
+  window->set_lan_connecting(true);
+  click(674, 234);
   if (connections != 2) return false;
-  window->set_connection_pending(false);
-  click(width - 38, 20);
-  click(width - 78, 56);
+  window->set_lan_connecting(false);
+  click(106, 151);
   if (!window->get_settings_open()) return false;
   // Both tabs must remain at the same position, including with a save error.
-  click(width / 2 + 87, 89);
+  click(667, 76);
   if (window->get_settings_tab() != 1) return false;
-  click(width / 2 - 87, 89);
+  click(381, 76);
   if (window->get_settings_tab() != 0) return false;
-  click(width / 2 + 87, 89);
+  click(667, 76);
   window->set_gallery_settings_error("Unable to save settings. Please try again.");
-  click(width / 2 - 87, 89);
+  click(381, 76);
   if (window->get_settings_tab() != 0) return false;
   window->set_gallery_settings_error("");
   window->set_settings_open(false);
-  // DeskHub follows the ID/IP mode switch when direct IP connections are enabled.
-  click(window->get_ip_direct_enabled() ? 204 : 60, 20);
+  click(106, 463);
   if (!gallery_opened) return false;
   crossdesk::ui::RecentConnection device{};
   device.remote_id = "987654321";
@@ -785,7 +715,7 @@ bool VerifyWorkbenchActions() {
   window->on_recent_connect([&](slint::SharedString id) {
     recent_connected = id == "987654321";
   });
-  click(100, 344);
+  click(316, 370);
   if (!recent_connected) return false;
   bool password_submitted = false, cancelled = false;
   window->on_connection_submit_password([&](slint::SharedString value, bool) {
@@ -795,8 +725,8 @@ bool VerifyWorkbenchActions() {
   window->set_connection_password("654321");
   window->set_connection_password_required(true);
   window->set_connection_dialog_open(true);
-  click(width / 2 + 62, 312);
-  click(width / 2 - 62, 312);
+  click(width / 2 + 62, 336);
+  click(width / 2 - 62, 336);
   if (!password_submitted || !cancelled) return false;
   window->set_connection_dialog_open(false);
 
@@ -814,7 +744,7 @@ bool VerifyWorkbenchActions() {
   });
   window->set_alias_input("");
   window->set_alias_open(true);
-  click(width / 2, 238);
+  click(width / 2, 262);
   type("Office\n");
   if (!renamed || window->get_alias_open()) {
     std::cerr << "Alias editor did not accept the typed name; text="
@@ -823,16 +753,16 @@ bool VerifyWorkbenchActions() {
   }
 
   bool added = false;
-  window->on_gallery_add_device([&](slint::SharedString id,
+  window->on_gallery_add_ip([&](slint::SharedString endpoint,
       slint::SharedString password, slint::SharedString group, bool) {
-    added = id == "123456789" && password == "123456" && group == "Lab";
+    added = endpoint == "192.168.1.20:52888" && password == "123456" && group == "Lab";
     return added;
   });
   window->set_gallery_mode(true);
   window->window().set_size(slint::LogicalSize(slint::Size<float>{width, 448.0f}));
   window->set_gallery_adding(true);
   click(width / 2, 142);
-  type("123456789\n123456\nLab\n");
+  type("192.168.1.20:52888\n123456\nLab\n");
   if (!added || window->get_gallery_adding()) {
     std::cerr << "Add-device editors did not retain Enter focus traversal\n";
     return false;
@@ -888,7 +818,6 @@ bool VerifyRemoteIdEditing() {
   auto window = crossdesk::ui::MainWindow::create();
   window->window().set_size(slint::LogicalSize(slint::Size<float>{
       window->get_minimum_window_width(), window->get_minimum_window_height()}));
-  window->on_format_remote_id([](slint::SharedString text) { return text; });
   window->invoke_reset_remote_id();
   const auto key = [&](const slint::SharedString& text) {
     window->window().dispatch_key_press_event(text);
@@ -943,15 +872,16 @@ int main() {
       !RegisterFontAwesome(server->window())) {
     return 1;
   }
-  window->set_local_id("123 456 789");
-  window->set_local_password("123456");
+  window->set_lan_listener_ip("192.168.1.10");
+  window->set_lan_listener_port("52888");
+  window->set_lan_new_password("123456");
   window->set_connection_dialog_open(true);
   window->set_connection_password_required(true);
   window->set_custom_titlebar(true);
   window->set_wayland_titlebar(true);
   window->set_settings_session_active(true);
   window->set_portable_service_settings_visible(true);
-  assert(std::string(window->get_local_id()) == "123 456 789");
+  assert(std::string(window->get_lan_listener_address()) == "192.168.1.10:52888");
   assert(window->get_connection_dialog_open());
   assert(window->get_connection_password_required());
   assert(window->get_custom_titlebar());
@@ -984,55 +914,6 @@ int main() {
   window->set_about_open(true);
   assert(window->get_settings_open());
   assert(window->get_about_open());
-  if (window->get_update_open()) {
-    std::cerr << "The update dialog must stay closed before an update is found\n";
-    return 8;
-  }
-  window->set_update_available(true);
-  if (!window->get_update_open()) {
-    std::cerr << "Finding an update must automatically open the update dialog\n";
-    return 8;
-  }
-  // The Later button closes the dialog by assigning update-open = false.
-  window->set_update_open(false);
-  window->set_update_available(true);
-  if (window->get_update_open() || !window->get_update_available()) {
-    std::cerr << "Repeated checks must preserve dismissal and the update badge\n";
-    return 8;
-  }
-  bool update_check_requested = false;
-  window->on_check_for_updates([&] {
-    update_check_requested = true;
-    window->set_update_check_status(crossdesk::ui::UpdateCheckStatus::Checking);
-  });
-  window->invoke_check_for_updates();
-  if (!update_check_requested || window->get_update_check_status() !=
-                                     crossdesk::ui::UpdateCheckStatus::Checking) {
-    std::cerr << "Manual update check must expose the checking state\n";
-    return 8;
-  }
-  window->set_update_available(false);
-  window->set_update_available(true);
-  if (window->get_update_open()) {
-    std::cerr << "A dismissed update dialog must stay closed during this launch\n";
-    return 8;
-  }
-  window->set_update_open(true);
-  if (!window->get_update_open()) {
-    std::cerr << "Update details must still be available after dismissal\n";
-    return 8;
-  }
-  window->set_update_open(false);
-  {
-    auto next_launch = crossdesk::ui::MainWindow::create();
-    next_launch->set_update_available(true);
-    if (!next_launch->get_update_open()) {
-      std::cerr << "A new launch must show the available update again\n";
-      return 8;
-    }
-  }
-  window->set_update_available(false);
-  window->set_update_check_status(crossdesk::ui::UpdateCheckStatus::Idle);
   if (const char *snapshot_path =
           std::getenv("CROSSDESK_SETTINGS_UI_SNAPSHOT")) {
     window->set_about_open(false);
@@ -1064,10 +945,11 @@ int main() {
   assert(window->get_recent_connections()->row_count() == 1);
 
   bool connect_requested = false;
-  window->on_connect_requested([&](slint::SharedString remote_id) {
-    connect_requested = std::string(remote_id) == "987654321";
+  window->on_lan_prepare_connect([&](slint::SharedString endpoint, bool) {
+    connect_requested = std::string(endpoint) == "192.168.1.20:52888";
+    return slint::SharedString();
   });
-  window->invoke_connect_requested("987654321");
+  window->invoke_request_lan_connection("192.168.1.20:52888", "", false);
   assert(connect_requested);
 
   bool password_submitted = false;
@@ -1143,90 +1025,6 @@ int main() {
   assert(keyboard_input_received);
 
   stream->window().dispatch_key_release_event("a");
-
-  // The modal owns keyboard and pointer input. Complete a gesture that was
-  // already sent to the peer before showing it, then block new gestures.
-  int remote_key_events = 0;
-  int remote_pointer_presses = 0;
-  int remote_pointer_releases = 0;
-  int notice_dismissals = 0;
-  stream->on_key_input(
-      [&](slint::SharedString, bool, bool, bool, bool, bool) {
-        ++remote_key_events;
-      });
-  stream->on_pointer_input(
-      [&](slint::PointerEventButton, slint::PointerEventKind kind, float, float) {
-        if (kind == slint::PointerEventKind::Down) ++remote_pointer_presses;
-        if (kind == slint::PointerEventKind::Up) ++remote_pointer_releases;
-      });
-  stream->on_dismiss_remote_update([&] {
-    ++notice_dismissals;
-    stream->set_remote_update_visible(false);
-  });
-  const auto outside_notice =
-      slint::LogicalPosition(slint::Point<float>{640.0f, 500.0f});
-  stream->window().dispatch_pointer_press_event(
-      outside_notice, slint::PointerEventButton::Left);
-  stream->set_remote_update_visible(true);
-  stream->window().dispatch_pointer_release_event(
-      outside_notice, slint::PointerEventButton::Left);
-  if (remote_pointer_presses != 1 || remote_pointer_releases != 1) {
-    std::cerr << "Showing the upgrade dialog must finish an active remote gesture\n";
-    return 9;
-  }
-  const float notice_y =
-      std::max(64.0f, stream->get_video_area_height() * 0.18f) + 24.0f;
-  if (!stream->invoke_is_local_control_area(640.0f, notice_y) ||
-      !stream->invoke_is_local_control_area(640.0f, 500.0f)) {
-    std::cerr << "Remote upgrade dialog and backdrop must consume local input\n";
-    return 9;
-  }
-  stream->window().dispatch_pointer_press_event(
-      outside_notice, slint::PointerEventButton::Left);
-  stream->window().dispatch_pointer_release_event(
-      outside_notice, slint::PointerEventButton::Left);
-  stream->window().dispatch_key_press_event("a");
-  stream->window().dispatch_key_release_event("a");
-  if (remote_pointer_presses != 1 || remote_pointer_releases != 1 ||
-      remote_key_events != 0 || notice_dismissals != 0) {
-    std::cerr << "Upgrade dialog input must stay local\n";
-    return 9;
-  }
-  stream->window().dispatch_key_press_event("\x1b");
-  stream->window().dispatch_key_release_event("\x1b");
-  if (stream->get_remote_update_visible() || notice_dismissals != 1 ||
-      remote_key_events != 0) {
-    std::cerr << "Escape must dismiss the dialog without forwarding the key\n";
-    return 9;
-  }
-  if (stream->invoke_is_local_control_area(640.0f, notice_y)) {
-    std::cerr << "Dismissed upgrade notice must release its input area\n";
-    return 9;
-  }
-  stream->window().dispatch_key_press_event("a");
-  stream->window().dispatch_key_release_event("a");
-  stream->window().dispatch_pointer_press_event(
-      outside_notice, slint::PointerEventButton::Left);
-  stream->window().dispatch_pointer_release_event(
-      outside_notice, slint::PointerEventButton::Left);
-  if (remote_key_events != 2 || remote_pointer_presses != 2 ||
-      remote_pointer_releases != 2) {
-    std::cerr << "Dismissing the upgrade dialog must restore remote input\n";
-    return 9;
-  }
-
-  stream->set_remote_update_visible(true);
-  const auto notice_button = slint::LogicalPosition(slint::Point<float>{
-      764.0f, stream->get_video_area_top() + notice_y - 24.0f + 124.0f});
-  stream->window().dispatch_pointer_press_event(
-      notice_button, slint::PointerEventButton::Left);
-  stream->window().dispatch_pointer_release_event(
-      notice_button, slint::PointerEventButton::Left);
-  if (stream->get_remote_update_visible() || notice_dismissals != 2 ||
-      remote_pointer_presses != 2 || remote_pointer_releases != 2) {
-    std::cerr << "Upgrade confirmation click must not reach the peer\n";
-    return 9;
-  }
 
   crossdesk::ui::FileTransferEntry transfer;
   transfer.name = "archive.zip";

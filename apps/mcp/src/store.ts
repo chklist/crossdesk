@@ -13,7 +13,8 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
   alias,
-  host,
+  endpoint,
+  fingerprint,
   mode,
   panel,
   videoOptions,
@@ -26,9 +27,9 @@ import {
 
 const deviceSchema = z.strictObject({
   alias,
-  device_id: z.string().regex(/^\d{9}$/),
-  server: host,
+  endpoint,
   port: z.int().min(1).max(65535),
+  fingerprint: fingerprint.optional(),
   authorization: mode.optional(),
   credential: z.enum(["keyring", "environment"]).optional(),
   environment_variable: z
@@ -43,8 +44,7 @@ const configSchema = z.strictObject({
   version: z.literal(1),
   panel: panel.default("auto"),
   video: videoOptions.prefault({}),
-  server: host.default("api.crossdesk.cn"),
-  port: z.int().min(1).max(65535).default(9099),
+  port: z.int().min(1).max(65535).default(52888),
   devices: z.array(deviceSchema).max(256),
 });
 export type Config = z.infer<typeof configSchema>;
@@ -74,9 +74,9 @@ export class DeviceStore {
   async list(): Promise<Data[]> {
     return (await this.config()).devices.map((d) => ({
       device_alias: d.alias,
-      device_id: d.device_id,
-      server: d.server,
+      endpoint: d.endpoint,
       port: d.port,
+      ...(d.fingerprint ? { fingerprint: d.fingerprint } : {}),
       authorization: d.authorization ?? "none",
       credential_provider: d.credential ?? "none",
       unlock_credential_provider: d.unlock_credential ?? "none",
@@ -88,7 +88,7 @@ export class DeviceStore {
     return d;
   }
   private account(d: Device, purpose: "connection" | "unlock") {
-    const identity = [this.directory, d.server, d.port, d.device_id];
+    const identity = [this.directory, d.endpoint, d.port];
     if (purpose === "unlock") identity.push("unlock");
     return createHash("sha256")
       .update(JSON.stringify(identity))
@@ -131,8 +131,7 @@ export class DeviceStore {
       const previous = config.devices.find((item) => item.alias === d.alias);
       if (
         previous &&
-        (previous.device_id !== d.device_id ||
-          previous.server !== d.server ||
+        (previous.endpoint !== d.endpoint ||
           previous.port !== d.port)
       )
         throw new Failure("DEVICE_ALIAS_CONFLICT");

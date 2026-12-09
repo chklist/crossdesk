@@ -26,7 +26,7 @@ class HeadlessConsole {
               const std::filesystem::path& config_file = {});
   bool active() const { return output_ >= 0; }
   const std::string& diagnostic_path() const { return diagnostic_path_; }
-  void SetIdentity(const std::string& identity);
+  void SetLanEndpoint(const std::string& endpoint, const std::string& password);
   void Notify(const std::string& message);
   const std::string& Text(const char* key) const;
   void NotifyKey(const char* key);

@@ -32,8 +32,7 @@ class Thumbnail {
   }
   static std::string Digest(const std::string& value);
   static std::string LanRecordId(const std::string& address, unsigned port);
-  static std::string IncomingCloudControllerId(const std::string& wire_id);
-  static std::string IncomingRecordId(const std::string& controller_id, bool lan);
+  static std::string IncomingRecordId(const std::string& controller_id);
   uint64_t RecordGeneration(const std::string& id);
   uint64_t ClaimRecordGeneration(const std::string& id);
   uint64_t ClaimRecordGeneration(const std::string& id, uint64_t expected);

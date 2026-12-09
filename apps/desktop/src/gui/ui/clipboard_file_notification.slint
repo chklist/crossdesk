@@ -1,4 +1,4 @@
-import { DialogSurface, FontAwesomeIcons, IconButton } from "common.slint";
+import { DialogSurface, FontAwesomeIcons, IconButton, ImGuiFontStyle, UiFontStyle } from "common.slint";
 import { WorkbenchStyle } from "workbench_controls.slint";
 import { UiSurface } from "ui_surface.slint";
 
@@ -11,6 +11,8 @@ export component ClipboardFileNotification inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
+    default-font-family: UiFontStyle.sans;
+    default-font-size: ImGuiFontStyle.base;
     in property <string> heading;
     in property <string> detail;
     in property <string> summary;
@@ -31,7 +33,7 @@ export component ClipboardFileNotification inherits Window {
         Rectangle {
             x: 14px; y: 14px; width: 32px; height: 32px;
             border-radius: 8px;
-            background: root.failed ? #fff0ee : root.completed ? #e9f6ef : #edf2ff;
+            background: root.failed ? #fef2f2 : root.completed ? #ecfdf5 : #f3f4f6;
             Text {
                 text: root.completed ? FontAwesomeIcons.check : FontAwesomeIcons.copy;
                 font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 15px;

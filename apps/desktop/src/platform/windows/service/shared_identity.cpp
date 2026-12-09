@@ -3,12 +3,10 @@
 #include <algorithm>
 #include <cstring>
 #include <nlohmann/json.hpp>
-#include <openssl/rand.h>
 #include <set>
 #include <stdexcept>
 #include <system_error>
 
-#include "common/credential_cache.h"
 #include "private_file.h"
 #include "unattended_config.h"
 
@@ -114,62 +112,22 @@ std::string Unhex(const std::string& text) {
     bytes += static_cast<char>((nibble(text[i]) << 4) | nibble(text[i + 1]));
   return bytes;
 }
-credential_cache::CacheV3 ValidateCache(const std::string& bytes) {
-  Require(bytes.size() == sizeof(credential_cache::CacheV3), "Missing valid v3 identity cache");
-  credential_cache::CacheV3 cache{};
-  std::memcpy(&cache, bytes.data(), sizeof(cache));
-  Require(credential_cache::Valid(cache), "Invalid identity cache checksum");
-  const auto valid = [](const char* identity) {
-    if (!identity[0]) return true;
-    if (identity[16] || identity[9] != '@') return false;
-    for (int i = 0; i < 9; ++i) if (identity[i] < '0' || identity[i] > '9') return false;
-    for (int i = 10; i < 16; ++i) if (!identity[i]) return false;
-    return true;
-  };
-  Require(valid(cache.base.client_id_with_password) && valid(cache.base.self_hosted_id) &&
-      valid(cache.pending_identity) &&
-      (cache.base.client_id_with_password[0] || cache.base.self_hosted_id[0]),
-      "Connect once to obtain a device ID before enabling unattended startup");
-  return cache;
-}
-void PreserveLocalCipher(const std::filesystem::path& directory,
-                         credential_cache::CacheV3& destination, bool gui) {
-  bool existing = false;
-  for (const char* name : {"secure_cache_v3.enc", "secure_cache_v2.enc", "secure_cache.enc"}) {
-    const auto path = directory / name;
-    if (!std::filesystem::exists(path)) continue;
-    existing = true;
-    const auto bytes = Read(path);
-    if (std::strcmp(name, "secure_cache_v3.enc") == 0 &&
-        bytes.size() == sizeof(credential_cache::CacheV3)) {
-      credential_cache::CacheV3 local{};
-      std::memcpy(&local, bytes.data(), sizeof(local));
-      if (!credential_cache::Valid(local)) continue;
-      std::memcpy(destination.base.key, local.base.key, sizeof(local.base.key));
-      std::memcpy(destination.base.iv, local.base.iv, sizeof(local.base.iv));
-      return;
-    }
-    if (std::strcmp(name, "secure_cache_v2.enc") == 0 &&
-        bytes.size() == sizeof(credential_cache::CacheV2)) {
-      credential_cache::CacheV2 local{};
-      std::memcpy(&local, bytes.data(), sizeof(local));
-      std::memcpy(destination.base.key, local.key, sizeof(local.key));
-      std::memcpy(destination.base.iv, local.iv, sizeof(local.iv));
-      return;
-    }
-    if (std::strcmp(name, "secure_cache.enc") == 0 &&
-        bytes.size() == sizeof(credential_cache::CacheV1)) {
-      credential_cache::CacheV1 local{};
-      std::memcpy(&local, bytes.data(), sizeof(local));
-      std::memcpy(destination.base.key, local.key, sizeof(local.key));
-      std::memcpy(destination.base.iv, local.iv, sizeof(local.iv));
-      return;
-    }
+void ValidateLanIdentity(const Json& lan) {
+  Require(lan.is_object(), "Missing shared LAN identity");
+  const auto identity_json = lan.at("identity_json").get<std::string>();
+  const auto parsed = Json::parse(identity_json, nullptr, false);
+  Require(parsed.is_object() && parsed.value("version", 0) == 1 &&
+              parsed.contains("device_id") && parsed.at("device_id").is_string(),
+          "Invalid shared LAN identity store");
+  const auto id = parsed.at("device_id").get<std::string>();
+  Require(Unhex(id).size() == 16, "Invalid shared LAN device id");
+  const auto cert = lan.at("certificate_pem").get<std::string>();
+  const auto key = lan.at("private_key_pem").get<std::string>();
+  Require(!cert.empty() && !key.empty(), "Invalid shared LAN certificate");
+  if (lan.contains("password_key_hex") && !lan.at("password_key_hex").is_null()) {
+    Require(Unhex(lan.at("password_key_hex").get<std::string>()).size() == 32,
+            "Invalid shared LAN password key");
   }
-  Require(!gui || !existing, "Cannot preserve this user's saved-connection encryption keys");
-  Require(RAND_bytes(destination.base.key, sizeof(destination.base.key)) == 1 &&
-          RAND_bytes(destination.base.iv, sizeof(destination.base.iv)) == 1,
-          "Cannot create local cache encryption keys");
 }
 void ValidateTrustedDevices(const Json& devices) {
   Require(devices.at("version") == 2 && !devices.contains("private_key") &&
@@ -193,9 +151,9 @@ Json Snapshot() {
   if (!PrepareUnattendedDirectory(false, &diagnostic))
     throw std::runtime_error("Machine identity directory is not private: " + diagnostic);
   auto data = Document(UnattendedDataPath() / kSnapshot);
-  Require(data.at("version") == 1 && data.at("host_config").is_string(),
-          "Unsupported shared identity version");
-  ValidateCache(Unhex(data.at("cache_v3").get<std::string>()));
+  Require(data.at("version") == 2 && data.at("host_config").is_string(),
+          "Unsupported shared identity version; re-enable unattended startup");
+  ValidateLanIdentity(data.at("lan"));
   Require(Unhex(data.at("trust_private_key").get<std::string>()).size() == 32,
           "Invalid shared device identity key");
   ValidateTrustedDevices(data.at("trusted_devices"));
@@ -214,8 +172,9 @@ void RemoveGuiOwner() {
 }  // namespace
 
 SharedHostIdentity::SharedHostIdentity(std::filesystem::path cache,
-    std::filesystem::path trusted, HANDLE lease, bool gui)
-    : cache_(std::move(cache)), trusted_(std::move(trusted)), lease_(lease), gui_(gui) {}
+    std::filesystem::path trusted, std::filesystem::path lan, HANDLE lease, bool gui)
+    : cache_(std::move(cache)), trusted_(std::move(trusted)),
+      lan_(std::move(lan)), lease_(lease), gui_(gui) {}
 
 SharedHostIdentity::~SharedHostIdentity() {
   if (gui_) RemoveGuiOwner();
@@ -245,7 +204,8 @@ bool SharedHostIdentity::GuiPresent() {
 
 std::unique_ptr<SharedHostIdentity> SharedHostIdentity::AttachGui(
     const std::filesystem::path& cache, const std::filesystem::path& trusted,
-    bool import_existing, std::string& error, bool& retryable) {
+    const std::filesystem::path& lan, bool import_existing,
+    std::string& error, bool& retryable) {
   error.clear();
   retryable = false;
   Handle claim;
@@ -264,9 +224,9 @@ std::unique_ptr<SharedHostIdentity> SharedHostIdentity::AttachGui(
         {"session", session}, {"executable", std::filesystem::path(ProcessPath(GetCurrentProcess())).u8string()}}.dump());
     reserved = true;
     // The GUI imports a profile, but never acquires the host's network lease.
-    // Keeping the lease in SYSTEM is what preserves RTC across console login.
+    // Keeping the lease in SYSTEM is what preserves LAN host availability across console login.
     auto result = std::unique_ptr<SharedHostIdentity>(
-        new SharedHostIdentity(cache, trusted, INVALID_HANDLE_VALUE, true));
+        new SharedHostIdentity(cache, trusted, lan, INVALID_HANDLE_VALUE, true));
     if (import_existing) result->Import();
     else result->host_config_ = Snapshot().at("host_config").get<std::string>();
     return result;
@@ -292,7 +252,7 @@ std::unique_ptr<SharedHostIdentity> SharedHostIdentity::AcquireHost(std::string&
     Require(lease != INVALID_HANDLE_VALUE, "Machine identity is already in use");
     const auto cache = UnattendedDataPath() / L"host";
     auto result = std::unique_ptr<SharedHostIdentity>(
-        new SharedHostIdentity(cache, cache / L"trusted-devices", lease, false));
+        new SharedHostIdentity(cache, cache / L"trusted-devices", cache / L"lan", lease, false));
     result->Import();
     private_file::Write(cache / "config.ini", result->host_config_);
     return result;
@@ -303,6 +263,7 @@ void SharedHostIdentity::Import() {
   const auto data = Snapshot();
   private_file::EnsureDirectory(cache_, gui_);
   private_file::EnsureDirectory(trusted_);
+  private_file::EnsureDirectory(lan_);
   Json identity{{"version", 1}};
   if (std::filesystem::exists(trusted_ / "identity.json"))
     identity = PrivateDocument(trusted_ / "identity.json");
@@ -311,21 +272,15 @@ void SharedHostIdentity::Import() {
   Require(identity.is_object() && identity.value("version", 0) == 1,
           "Invalid existing device identity store");
   identity["trust_private_key"] = data.at("trust_private_key");
-  const auto bytes = Unhex(data.at("cache_v3").get<std::string>());
-  credential_cache::CacheV3 cache{};
-  std::memcpy(&cache, bytes.data(), sizeof(cache));
-  // These keys encrypt local thumbnails/recent credentials, not the device
-  // identity. Sharing them would make another user's saved history unreadable.
-  PreserveLocalCipher(cache_, cache, gui_);
-  cache.checksum = credential_cache::Checksum(&cache, offsetof(credential_cache::CacheV3, checksum));
-  // Validate everything before replacing any user identity data. Both stores
-  // stay private to this process's user; their DACLs are never relaxed.
   private_file::Write(trusted_ / "identity.json", identity.dump());
   private_file::Write(trusted_ / "devices.json", data.at("trusted_devices").dump());
-  private_file::Write(cache_ / "secure_cache_v3.enc",
-                      std::string(reinterpret_cast<const char*>(&cache), sizeof(cache)));
-  private_file::Write(cache_ / "secure_cache_v2.enc",
-                      std::string(reinterpret_cast<const char*>(&cache.base), sizeof(cache.base)));
+  const auto& lan = data.at("lan");
+  private_file::Write(lan_ / "certificate.pem", lan.at("certificate_pem").get<std::string>());
+  private_file::Write(lan_ / "private-key.pem", lan.at("private_key_pem").get<std::string>());
+  if (lan.contains("password_key_hex") && !lan.at("password_key_hex").is_null()) {
+    private_file::Write(lan_ / "password-key", Unhex(lan.at("password_key_hex").get<std::string>()));
+  }
+  private_file::Write(lan_ / "identity.json", lan.at("identity_json").get<std::string>());
   host_config_ = data.at("host_config").get<std::string>();
 }
 
@@ -334,12 +289,6 @@ bool SharedHostIdentity::Publish(const std::string& host_config, std::string& er
   error.clear();
   try {
     Require(!gui_ && lease_ != INVALID_HANDLE_VALUE, "Machine identity lease is unavailable");
-    auto cache = ValidateCache(Read(cache_ / "secure_cache_v3.enc"));
-    std::memset(cache.base.key, 0, sizeof(cache.base.key));
-    std::memset(cache.base.iv, 0, sizeof(cache.base.iv));
-    cache.checksum = credential_cache::Checksum(&cache, offsetof(credential_cache::CacheV3, checksum));
-    const std::string identity_cache(reinterpret_cast<const char*>(&cache), sizeof(cache));
-    // CLI setup can publish an installation that has not run GUI migration yet.
     const auto identity = PrivateDocument(
         std::filesystem::exists(trusted_ / "identity.json")
             ? trusted_ / "identity.json" : cache_ / "identity.json");
@@ -347,10 +296,20 @@ bool SharedHostIdentity::Publish(const std::string& host_config, std::string& er
     Require(Unhex(key).size() == 32, "Invalid device identity key");
     const auto devices = PrivateDocument(trusted_ / "devices.json");
     ValidateTrustedDevices(devices);
+    Json lan_payload{
+        {"identity_json", private_file::Read(lan_ / "identity.json")},
+        {"certificate_pem", private_file::Read(lan_ / "certificate.pem")},
+        {"private_key_pem", private_file::Read(lan_ / "private-key.pem")},
+    };
+    if (std::filesystem::exists(lan_ / "password-key")) {
+      lan_payload["password_key_hex"] = Hex(private_file::Read(lan_ / "password-key"));
+    }
+    ValidateLanIdentity(lan_payload);
     const auto& configuration = host_config.empty() ? host_config_ : host_config;
     Require(!configuration.empty(), "Shared host configuration is missing");
-    Json snapshot{{"version", 1}, {"cache_v3", Hex(identity_cache)}, {"trust_private_key", key},
-                  {"trusted_devices", devices}, {"host_config", configuration}};
+    Json snapshot{{"version", 2}, {"lan", std::move(lan_payload)},
+                  {"trust_private_key", key}, {"trusted_devices", devices},
+                  {"host_config", configuration}};
     const auto contents = snapshot.dump();
     Require(contents.size() <= 256 * 1024, "Shared identity is too large");
     WriteMachine(kSnapshot, contents);
@@ -359,8 +318,8 @@ bool SharedHostIdentity::Publish(const std::string& host_config, std::string& er
   } catch (const std::exception& failure) { error = failure.what(); return false; }
 }
 
-bool SharedHostIdentity::Prepare(const std::filesystem::path& cache,
-    const std::filesystem::path& trusted, const std::string& host_config, std::string& error) {
+bool SharedHostIdentity::Prepare(const std::filesystem::path& trusted,
+    const std::filesystem::path& lan, const std::string& host_config, std::string& error) {
   error.clear();
   try {
     Require(IsAdministratorProcess() || IsLocalSystemProcess(),
@@ -370,7 +329,7 @@ bool SharedHostIdentity::Prepare(const std::filesystem::path& cache,
     Require(!GuiPresent(), "Enable shared startup from the running GUI settings");
     HANDLE lease = Lock(L"identity-owner.lock");
     Require(lease != INVALID_HANDLE_VALUE, "Machine identity is already in use");
-    SharedHostIdentity snapshot(cache, trusted, lease, false);
+    SharedHostIdentity snapshot(trusted.parent_path(), trusted, lan, lease, false);
     return snapshot.Publish(host_config, error);
   } catch (const std::exception& failure) { error = failure.what(); return false; }
 }

@@ -20,17 +20,12 @@ import { displayEnvironment } from "./environment.js";
 // Keep the public error categories while exposing only known native reasons.
 const connectionErrors = new Map<string, string>([
   ["incorrect_password", "AUTH_FAILED"],
-  ["signaling_timeout", "CONNECTION_TIMEOUT"],
   ["connection_timeout", "CONNECTION_TIMEOUT"],
-  ["signaling_login_failed", "CONNECTION_FAILED"],
-  ["signaling_disconnected", "CONNECTION_FAILED"],
-  ["tls_certificate_error", "CONNECTION_FAILED"],
-  ["cli_identity_not_supported", "CONNECTION_FAILED"],
-  ["join_request_failed", "CONNECTION_FAILED"],
-  ["device_not_found", "CONNECTION_FAILED"],
+  ["host_key_changed", "CONNECTION_FAILED"],
   ["device_offline_or_unavailable", "CONNECTION_FAILED"],
   ["connection_lost", "CONNECTION_FAILED"],
   ["connection_failed", "CONNECTION_FAILED"],
+  ["direct_connection_failed", "CONNECTION_FAILED"],
   ["remote_disconnected", "CONNECTION_FAILED"],
   ["display_not_available", "CONNECTION_FAILED"],
   ["media_initialization_failed", "CONNECTION_FAILED"],
@@ -314,7 +309,7 @@ export class Sessions {
         await delay(Math.min(500 * 3 ** (attempt - 1), 5000), undefined, { signal });
         if (!s.recoveryEnabled || this.closing || signal.aborted) throw new Failure("CANCELLED");
         const device = await this.store.device(s.device.alias);
-        if (device.device_id !== s.device.device_id || device.server !== s.device.server || device.port !== s.device.port)
+        if (device.endpoint !== s.device.endpoint || device.port !== s.device.port)
           throw new Failure("DEVICE_ALIAS_CONFLICT");
         const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
         const result = await this.connectSaved(s.device.alias, s.mode, display,
@@ -356,7 +351,7 @@ export class Sessions {
         s.status = { ...s.status, state: "failed", control: false, recovery_error: failure(error) };
         if (signal.aborted || this.closing || !s.recoveryEnabled ||
             ["AUTH_REQUIRED", "AUTH_FAILED", "DEVICE_ALIAS_CONFLICT", "CANCELLED"].includes(failure(error).code) ||
-            failure(error).reason === "tls_certificate_error") break;
+            failure(error).reason === "host_key_changed") break;
       }
     }
     s.recoveryEnabled = false;
@@ -367,7 +362,7 @@ export class Sessions {
     if (enabled) {
       if (s.closing) throw new Failure("SESSION_CLOSED");
       const device = await this.store.device(s.device.alias);
-      if (device.device_id !== s.device.device_id || device.server !== s.device.server || device.port !== s.device.port)
+      if (device.endpoint !== s.device.endpoint || device.port !== s.device.port)
         throw new Failure("DEVICE_ALIAS_CONFLICT");
       if (!device.authorization || (s.mode === "control" && device.authorization !== "control"))
         throw new Failure("AUTH_REQUIRED");
@@ -446,18 +441,18 @@ export class Sessions {
   }
   async connectUI(v: View, args: unknown, signal?: AbortSignal): Promise<Data> {
     const p = parse(uiConnect, args);
-    if (!!p.device_alias === !!p.device_id)
+    if (!!p.device_alias === !!p.endpoint)
       throw new Failure("SELECT_ONE_DEVICE");
     const config = await this.store.config();
     const d: Device = p.device_alias
       ? { ...(await this.store.device(p.device_alias)) }
       : {
-          alias: p.label ?? p.device_id!,
-          device_id: p.device_id!,
-          server: p.server ?? config.server,
+          alias: p.label ?? p.endpoint!,
+          endpoint: p.endpoint!,
           port: p.port ?? config.port,
+          ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}),
         };
-    if (p.device_alias && (p.server || p.port || p.label))
+    if (p.device_alias && (p.port || p.label || p.fingerprint))
       throw new Failure("INVALID_ARGUMENT");
     if ((p.remember_password || p.remember_unlock_password || p.persistent_authorization) && !p.save_device)
       throw new Failure("SAVE_DEVICE_REQUIRED");
@@ -528,7 +523,7 @@ export class Sessions {
         view.connectionError = undefined;
       }
       release = await this.store.lock(
-        `device:${d.server}:${d.port}:${d.device_id}`,
+        `device:${d.endpoint}:${d.port}`,
       );
       this.binary ??= nativeBinary(this.nativePath).catch((e) => {
         this.binary = undefined;
@@ -541,7 +536,6 @@ export class Sessions {
       await mkdir(logs, { recursive: true, mode: 0o700 });
       native = new NativeClient(
         binary,
-        d.server,
         d.port,
         logs,
         this.videoOptions ?? (await this.store.config()).video,
@@ -569,10 +563,11 @@ export class Sessions {
         view.disconnected = false;
       }
       s.status = await native.connect(
-        d.device_id,
+        d.endpoint,
         password,
         mode,
         display,
+        d.fingerprint,
         signal,
       );
       password = "";
@@ -1038,7 +1033,7 @@ export class Sessions {
       if (p.use_saved) {
         try {
           const d = await this.store.device(s.device.alias);
-          if (d.device_id !== s.device.device_id || d.server !== s.device.server || d.port !== s.device.port)
+          if (d.endpoint !== s.device.endpoint || d.port !== s.device.port)
             throw new Failure("DEVICE_ALIAS_CONFLICT");
           password = await this.store.password(d, "unlock");
         } catch (error) {

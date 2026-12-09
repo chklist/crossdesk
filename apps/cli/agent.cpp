@@ -881,14 +881,25 @@ private:
       if (!hello_)
         throw std::invalid_argument("HELLO_REQUIRED");
       if (method == "connect") {
-        Fields(j, {"id", "method", "device", "display", "mode",
-                    "decode_path", "decoder"});
+        Fields(j, {"id", "method", "device", "endpoint", "port", "fingerprint",
+                   "display", "mode", "decode_path", "decoder"});
         if (connected_once_)
           throw std::invalid_argument("NEW_PROCESS_REQUIRED");
-        const auto device = String(j, "device", 9);
-        if (device.size() != 9 ||
-            device.find_first_not_of("0123456789") != std::string::npos)
-          throw std::invalid_argument("INVALID_DEVICE");
+        const auto target = j.contains("endpoint")
+                                ? String(j, "endpoint", 260)
+                                : String(j, "device", 260);
+        const int port = j.contains("port") ? Number(j, "port", 1, 65535, options_.port)
+                                            : options_.port;
+        if (mobile_controller::DirectConnection::DialTarget(target, port).empty())
+          throw std::invalid_argument("INVALID_ENDPOINT");
+        options_.port = port;
+        if (j.contains("fingerprint")) {
+          options_.expected_key = String(j, "fingerprint", 128);
+          if (!mobile_controller::DirectConnection::ValidFingerprint(options_.expected_key))
+            throw std::invalid_argument("INVALID_FINGERPRINT");
+        } else {
+          options_.expected_key.clear();
+        }
         const auto mode = j.contains("mode") ? String(j, "mode", 8) : "observe";
         if (mode != "observe" && mode != "control")
           throw std::invalid_argument("INVALID_MODE");
@@ -907,7 +918,7 @@ private:
         connected_once_ = true;
         paused_ = false;
         allowed_ = mode == "control";
-        session_.Connect(options_, device, std::move(password));
+        session_.Connect(options_, target, std::move(password));
         session_.SetControl(allowed_);
       } else if (method == "screenshot" || method == "preview") {
         CaptureFrame(j, id, method == "preview");

@@ -4,6 +4,7 @@ import { AboutNavigationGroup, AboutNavigationRow, AboutRowSeparator } from "abo
 import { SurfaceSeparator, UiSurface } from "ui_surface.slint";
 import { UiRadius } from "ui_radius.slint";
 import { WorkbenchStyle } from "workbench_controls.slint";
+import { FontAwesomeIcons } from "common.slint";
 
 export global FeedbackStrings {
     in-out property <string> title: "Feedback & suggestions";
@@ -26,6 +27,7 @@ export component FeedbackPanel inherits SettingsDialog {
     callback open-github;
     callback export-logs;
     title: FeedbackStrings.title;
+    icon: FontAwesomeIcons.file-lines;
     close-label: FeedbackStrings.close;
     ScrollView {
         x: 24px; y: root.content-top;
@@ -62,14 +64,14 @@ export component FeedbackPanel inherits SettingsDialog {
             }
             if root.status != "": Rectangle {
                 height: result.preferred-height + 24px;
-                background: root.succeeded ? #e9f6ef : #fef2f2;
+                background: root.succeeded ? #ecfdf5 : #fef2f2;
                 border-radius: UiRadius.control;
                 result := VerticalLayout {
                     x: 12px; y: 12px; width: parent.width - 24px;
                     height: self.preferred-height; padding: 0px; spacing: 6px;
                     Text {
                         text: root.status;
-                        color: root.succeeded ? WorkbenchStyle.success : #b3261e;
+                        color: root.succeeded ? WorkbenchStyle.success : #dc2626;
                         font-size: 12px; wrap: word-wrap;
                         accessible-role: text;
                     }

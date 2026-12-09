@@ -135,6 +135,7 @@ export component AboutPanel inherits SettingsDialog {
         : root.page == AboutPage.source ? AboutStrings.source
         : root.page == AboutPage.document ? AboutStrings.notices
         : root.selected.name;
+    icon: FontAwesomeIcons.circle-info;
 
     if root.page != AboutPage.document: ScrollView {
         x: 24px; y: root.content-top; width: parent.width - 48px + 22px;

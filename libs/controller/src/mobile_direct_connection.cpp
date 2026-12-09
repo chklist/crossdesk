@@ -29,6 +29,28 @@ std::string DirectConnection::Endpoint(const std::string& input) {
   }
 }
 
+std::string DirectConnection::DialTarget(const std::string& input,
+                                         unsigned default_port) {
+  if (input.empty()) return {};
+  try {
+    const auto dial = lan::ParseDialEndpoint(input, default_port);
+    if (dial.kind == lan::DialEndpoint::IpLiteral) {
+      return lan::FormatEndpoint(dial.host, dial.port);
+    }
+    return dial.host + ":" + std::to_string(dial.port);
+  } catch (const std::exception&) {
+    return {};
+  }
+}
+
+bool DirectConnection::ValidPassword(const std::string& password) {
+  return lan::ValidPassword(password);
+}
+
+bool DirectConnection::ValidFingerprint(const std::string& value) {
+  return value.empty() || lan::ValidFingerprint(value);
+}
+
 bool DirectConnection::IsDomain(const std::string& input) {
   try {
     return lan::ParseDialEndpoint(input, kDefaultPort).kind ==

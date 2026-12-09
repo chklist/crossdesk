@@ -7,6 +7,7 @@
 
 #include "SimpleIni.h"
 #include "config_center.h"
+#include "network/lan/lan_identity.h"
 #include "path_manager.h"
 #include "platform/autostart_backend.h"
 #include "platform/single_instance.h"
@@ -14,6 +15,7 @@
 #include "platform/windows/executable_path.h"
 #include "platform/windows/virtual_display/usbmmidd_virtual_display.h"
 #include "rd_log.h"
+#include "runtime/trusted_devices.h"
 #include "service_host.h"
 #include "shared_identity.h"
 #include "unattended_config.h"
@@ -131,7 +133,18 @@ bool ApplyServiceAutostart(StartupChange change, std::string& error) {
   const bool current = IsSharedIdentityServiceConfigured() &&
                        registration == ServiceRegistrationState::current;
   const ConfigCenter source(config.string(), ConfigCenter::LoadMode::ReadOnly);
-  if (!SharedHostIdentity::Prepare(paths.GetCachePath(), paths.GetConfigPath() / "trusted-devices",
+  const auto trusted_dir = paths.GetConfigPath() / "trusted-devices";
+  const auto lan_dir = paths.GetConfigPath() / "lan";
+  try {
+    TrustedDevices trusted(trusted_dir, paths.GetCachePath(),
+                           source.IsTrustedDevicesOnly());
+    lan::Identity lan_identity(lan_dir);
+    lan_identity.Load();
+  } catch (const std::exception& failure) {
+    error = failure.what();
+    return false;
+  }
+  if (!SharedHostIdentity::Prepare(trusted_dir, lan_dir,
                                    source.ExportSharedHostConfig(), error)) return false;
   if (!current && registration != ServiceRegistrationState::not_installed &&
       !StopCrossDeskService(20000)) {

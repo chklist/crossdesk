@@ -3,6 +3,10 @@
 #include <Windows.h>
 #include <SDL3/SDL.h>
 
+#include <chrono>
+#include <thread>
+#include <vector>
+
 #include "rd_log.h"
 #include "unattended_config.h"
 #include "shared_identity.h"
@@ -49,45 +53,55 @@ int GuiApplication::RunUnattended(void* stop_event, void* heartbeat) {
   // video driver, a tray icon, or a logged-in user's audio/clipboard session.
   if (!SDL_Init(SDL_INIT_EVENTS)) return 1;
   devices_.Initialize();
+  InitializeLan();
   local_host_ = std::make_shared<LocalHostChannel>(true);
   ULONGLONG next_heartbeat = 0;
   ULONGLONG next_status_check = 0;
   ULONGLONG next_status_heartbeat = 0;
-  bool published_online = false;
-  std::string published_identity;
-  ULONGLONG next_peer_attempt = 0;
+  bool published_listening = false;
+  std::vector<std::string> published_endpoints;
+  std::string published_password;
   while (WaitForSingleObject(stop_event, 16) == WAIT_TIMEOUT) {
     HandleSessionCleanup();
-    HandlePasswordChangeResult();
-    HandleCredentialRecovery();
     TickLocalHost();
-    const auto now = GetTickCount64();
-    if (IdConnectionsAllowed() && !peer_ && now >= next_peer_attempt) {
-      next_peer_attempt = now + 3000;
-      if (CreateConnectionPeer() != 0) CloseConnectionPeer();
+    TickLan();
+    if (lan_ && !lan_->TakeNewPassword().empty()) {
+      PublishSharedIdentity();
+      local_host_profile_dirty_ = true;
     }
     TickControllerTrust();
-    // The GUI owns presence/announcement subscriptions on this transport.
-    // Publishing an empty headless subscription would replace its device list.
     HandleScreenLock();
     HandleWindowsServiceIntegration();
     devices_.UpdateInteractions();
     ShareLocalCursorState();
+    const auto now = GetTickCount64();
     if (heartbeat && now >= next_heartbeat) {
       SetEvent(heartbeat);
       next_heartbeat = now + 1000;
     }
     if (now >= next_status_check) {
       next_status_check = now + 250;
-      const bool online = signal_connected_.load();
-      const auto identity = settings_.ActiveIdentity();
-      if (now >= next_status_heartbeat || online != published_online ||
-          identity != published_identity) {
+      const bool listening = LanAvailable() && lan_->listening();
+      std::vector<std::string> endpoints;
+      std::string password;
+      if (LanAvailable()) {
+        for (const auto& iface : lan_->interfaces()) {
+          endpoints.push_back(
+              lan::FormatEndpoint(iface.address, lan_->PortFor(iface.address)));
+        }
+        try {
+          password = lan_->identity().ReadPassword();
+        } catch (const std::exception&) {
+        }
+      }
+      if (now >= next_status_heartbeat || listening != published_listening ||
+          endpoints != published_endpoints || password != published_password) {
         std::string diagnostic;
-        if (WriteUnattendedStatus(identity, online, session, &diagnostic)) {
-          published_online = online;
-          published_identity = identity;
-          // The CLI expires samples at ten seconds and also checks the PID.
+        if (WriteUnattendedStatus(endpoints, password, listening, session,
+                                  &diagnostic)) {
+          published_listening = listening;
+          published_endpoints = std::move(endpoints);
+          published_password = std::move(password);
           next_status_heartbeat = now + 5000;
           if (!diagnostic.empty())
             LOG_WARN("Repaired machine identity directory permissions: {}", diagnostic);
@@ -108,15 +122,17 @@ int GuiApplication::RunUnattended(void* stop_event, void* heartbeat) {
 
   // Quiesce network callbacks before destroying the controllers they use.
   remote_input_.Stop();
-  CloseAllRemoteSessions();
-  WaitForSessionCleanup();
+  BeginShutdown();
+  while (!ShutdownDrained()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
   local_host_.reset();
   keyboard_.ReleaseAllRemotePressedKeys("unattended_host_exit");
   devices_.DestroyDevices();
   devices_.DestroyFactories();
   privacy_.Shutdown();
   HandleScreenLock();
-  WriteUnattendedStatus(settings_.ActiveIdentity(), false, session);
+  WriteUnattendedStatus({}, {}, false, session);
   SDL_Quit();
   return 0;
 }

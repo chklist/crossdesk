@@ -44,7 +44,7 @@ export async function uiAction(
       const config = await sessions.store.config();
       return {
         devices: await sessions.store.list(),
-        defaults: { server: config.server, port: config.port },
+        defaults: { port: config.port },
       };
     }
     case "status":

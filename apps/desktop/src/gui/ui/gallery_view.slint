@@ -183,8 +183,6 @@ export component GalleryView inherits Rectangle {
     in property <[GalleryActionDevice]> selected-devices;
     callback action(string, string);
     callback swap-devices(string, string) -> bool;
-    in property <bool> ip-direct-enabled;
-    private property <bool> adding-ip;
     callback add-device(string, string, string, bool, bool) -> bool;
     callback import-recent(string) -> bool;
     callback edit-alias(string, string);
@@ -304,7 +302,7 @@ export component GalleryView inherits Rectangle {
             }
             Text {
                 text: GalleryStrings.device-count(root.count);
-                min-width: 0px; overflow: elide; font-size: 11px; color: #858c96; vertical-alignment: center;
+                min-width: 0px; overflow: elide; font-size: 11px; color: #6b7280; vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; min-width: 0px; }
             add-menu := GalleryMenuButton {
@@ -312,14 +310,12 @@ export component GalleryView inherits Rectangle {
                 width: self.preferred-button-width;
                 text: GalleryStrings.texts[153]; menu-width: 232px;
                 items: [
-                    {label: GalleryStrings.texts[154], enabled: true},
-                    {label: GalleryStrings.texts[238], enabled: root.ip-direct-enabled},
+                    {label: GalleryStrings.texts[238], enabled: true},
                     {label: GalleryStrings.texts[155], enabled: true},
                 ];
                 opened => { root.device-tooltip-id = ""; root.action("release", ""); }
                 selected(index) => {
-                    if index < 2 {
-                        root.adding-ip = index == 1;
+                    if index == 0 {
                         root.action("add-open", ""); root.adding = true;
                     }
                     else { root.action("recent-open", ""); root.importing = true; }
@@ -334,12 +330,12 @@ export component GalleryView inherits Rectangle {
                 Text {
                     x: 0px; y: 0px; width: parent.width; height: root.hidden-selected > 0 ? 13px : parent.height;
                     text: GalleryStrings.texts[156] + root.selected-count + GalleryStrings.texts[52];
-                    color: #62666d; vertical-alignment: center; font-size: 11px; overflow: elide;
+                    color: #374151; vertical-alignment: center; font-size: 11px; overflow: elide;
                 }
                 if root.hidden-selected > 0: Text {
                     y: 14px; width: parent.width; height: 10px;
                     text: GalleryStrings.texts[157] + root.hidden-selected;
-                    color: #80858d; font-size: 10px; overflow: elide;
+                    color: #6b7280; font-size: 10px; overflow: elide;
                 }
             }
             GalleryToolbarButton {
@@ -496,7 +492,7 @@ export component GalleryView inherits Rectangle {
                 x: root.card-inset; y: self.x;
                 width: parent.width - self.x * 2;
                 height: root.card-preview-height;
-                background: tile.online ? #24272d : DeviceCardStyle.offline-preview;
+                background: tile.online ? #111111 : DeviceCardStyle.offline-preview;
                 if tile.has-frame && tile.online: Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: tile.frame; image-fit: contain; opacity: tile.stale ? 0.45 : 1; }
                 if !root.simplified && (!tile.has-frame || !tile.connected || tile.stale): Text {
                     text: tile.status; color: tile.online ? #ffffff : DeviceCardStyle.offline-placeholder; font-size: 12px;
@@ -512,9 +508,9 @@ export component GalleryView inherits Rectangle {
             if root.batch && !root.simplified: FlatSurface {
                 x: parent.width - 27px; y: parent.height - 27px;
                 width: 18px; height: 18px; border-radius: 4px;
-                background: tile.selected ? (tile-touch.pressed ? #254cc0 : tile-touch.has-hover ? #4574f0 : #3564e3)
-                    : tile-touch.pressed ? ControlStyle.pressed : tile-touch.has-hover ? ControlStyle.hover : ControlStyle.surface;
-                outline-color: tile.selected ? UiSurface.focus : tile-touch.has-hover ? UiSurface.hover : UiSurface.edge;
+                background: tile.selected ? (tile-touch.pressed ? #000000 : tile-touch.has-hover ? #242424 : #111111)
+                    : tile-touch.pressed ? ControlStyle.pressed : tile-touch.has-hover ? ControlStyle.hover : #ffffff;
+                outline-color: tile.selected ? #111111 : tile-touch.has-hover ? UiSurface.hover : UiSurface.edge;
                 animate background, outline-color { duration: 120ms; }
                 if tile.selected: Text {
                     text: FontAwesomeIcons.check; color: white;
@@ -593,14 +589,14 @@ export component GalleryView inherits Rectangle {
             Rectangle {
                 width: min(focus-state.preferred-width + 16px, 110px); height: 22px;
                 border-radius: UiRadius.control;
-                background: root.controlling ? #e7f1fd : #f0f2f5;
+                background: root.controlling ? #eff6ff : #f3f4f6;
                 focus-state := Text {
                     x: 8px; width: parent.width - 16px; height: parent.height;
                     text: root.group-controlling ? GalleryStrings.texts[171]
                         : root.controlling ? GalleryStrings.texts[172]
                         : root.focused.connected && root.focused.has-frame && !root.focused.stale
                             ? GalleryStrings.texts[173] : root.focused.status;
-                    font-size: 10px; color: root.controlling ? #3e77b3 : #6b7480; vertical-alignment: center; overflow: elide;
+                    font-size: 10px; color: root.controlling ? #1d4ed8 : #6b7280; vertical-alignment: center; overflow: elide;
                 }
             }
             GalleryToolbarButton {
@@ -619,11 +615,11 @@ export component GalleryView inherits Rectangle {
         FlatSurface {
             x: 0px; y: rail.visible ? focus-divider.y + focus-divider.height : 36px;
             width: parent.width; height: parent.height - self.y;
-            background: root.focused.online ? #eff1f4 : DeviceCardStyle.offline-background; border-radius: UiRadius.surface;
+            background: root.focused.online ? #f3f4f6 : DeviceCardStyle.offline-background; border-radius: UiRadius.surface;
             outline-color: root.controlling ? UiSurface.focus : UiSurface.edge;
             video := Rectangle {
                 x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
-                background: root.focused.online ? #24272d : DeviceCardStyle.offline-preview;
+                background: root.focused.online ? #111111 : DeviceCardStyle.offline-preview;
                 if root.focused.has-frame && root.focused.online: Image {
                     width: parent.width; height: parent.height; source: root.focused.frame; image-fit: contain;
                     opacity: root.focused.stale || !root.focused.connected ? 0.4 : 1;
@@ -804,7 +800,7 @@ export component GalleryView inherits Rectangle {
         }
     }
     Rectangle {
-        y: parent.height - 44px; height: 44px; background: #fafbfc;
+        y: parent.height - 44px; height: 44px; background: #f8f9fa;
         SurfaceSeparator { y: 0px; width: parent.width; height: 1px; outline-color: UiSurface.separator; }
     }
     // Connection status and pagination remain available in every selection state.
@@ -818,7 +814,7 @@ export component GalleryView inherits Rectangle {
                 text: root.group-controlling
                     ? GalleryStrings.texts[180]
                     : root.connected-summary;
-                color: #62666d; vertical-alignment: center; font-size: 11px; overflow: elide;
+                color: #6b7280; vertical-alignment: center; font-size: 11px; overflow: elide;
             }
             network-button := SecondaryButton {
                 x: connection-count.x + connection-count.width + 12px;
@@ -896,8 +892,8 @@ export component GalleryView inherits Rectangle {
     if root.swap-save-failed: FlatSurface {
         x: (parent.width - self.width) / 2; y: footer.y - self.height - 14px;
         width: min(420px, parent.width - 32px); height: 36px; z: 10;
-        background: #fff2f0; outline-color: UiSurface.edge; border-radius: UiRadius.surface;
-        Text { x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; font-size: 12px; color: #9d4339; vertical-alignment: center;
+        background: #fef2f2; outline-color: UiSurface.edge; border-radius: UiRadius.surface;
+        Text { x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; font-size: 12px; color: #b91c1c; vertical-alignment: center;
             text: GalleryStrings.texts[189]; overflow: elide;
         }
     }
@@ -906,7 +902,7 @@ export component GalleryView inherits Rectangle {
         x: clamp(root.device-tooltip-x, 8px, parent.width - self.width - 8px);
         y: clamp(root.device-tooltip-y + self.height > footer.y ? root.device-tooltip-y - self.height - 8px : root.device-tooltip-y, 4px, parent.height - self.height - 4px);
         width: min(320px, parent.width - 16px); height: device-tooltip-label.preferred-height + 16px;
-        background: #22252bf2; outline-color: UiSurface.edge; border-radius: UiRadius.control;
+        background: #111111f2; outline-color: UiSurface.edge; border-radius: UiRadius.control;
         device-tooltip-label := Text {
             x: 8px; y: 8px; width: parent.width - 16px;
             text: root.device-tooltip-text; color: white; font-size: 11px; wrap: word-wrap;
@@ -919,23 +915,21 @@ export component GalleryView inherits Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: 400px; height: 306px;
             background: white; border-radius: UiRadius.surface; outline-color: UiSurface.edge;
-            // Measure both target labels so switching connection types preserves field alignment.
-            private property <length> field-x: 18px + max(66px, id-label.preferred-width,
-                ip-label.preferred-width, password-label.preferred-width, group-label.preferred-width) + 12px;
+            private property <length> field-x: 18px + max(66px, ip-label.preferred-width,
+                password-label.preferred-width, group-label.preferred-width) + 12px;
             private property <length> field-width: self.width - self.field-x - 18px;
             function submit() {
-                if root.add-device(device-id.text, password.text, group.text, remember.checked, root.adding-ip) {
+                if root.add-device(device-id.text, password.text, group.text, remember.checked, true) {
                     password.text = "";
                     root.adding = false;
                 }
             }
             Text { x: 18px; y: 16px; height: 24px; text: GalleryStrings.texts[190]; font-size: 16px; }
-            id-label := Text { visible: !root.adding-ip; x: 18px; y: 56px; height: 30px; text: GalleryStrings.texts[191]; vertical-alignment: center; font-size: 12px; }
-            ip-label := Text { visible: root.adding-ip; x: 18px; y: 56px; height: 30px; text: GalleryStrings.texts[234]; vertical-alignment: center; font-size: 12px; }
+            ip-label := Text { x: 18px; y: 56px; height: 30px; text: GalleryStrings.texts[234]; vertical-alignment: center; font-size: 12px; }
             device-id := RoundedLineEdit {
                 x: add-dialog.field-x; y: 56px; width: add-dialog.field-width; height: 30px;
-                placeholder-text: root.adding-ip ? "home.example.net:52888" : GalleryStrings.texts[192];
-                input-type: root.adding-ip ? InputType.text : InputType.number;
+                placeholder-text: "home.example.net:52888";
+                input-type: InputType.text;
                 accepted => { password.focus(); }
             }
             password-label := Text { x: 18px; y: 100px; height: 30px; text: GalleryStrings.texts[193]; vertical-alignment: center; font-size: 12px; }

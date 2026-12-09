@@ -16,13 +16,12 @@ namespace crossdesk {
 struct LocalHostStatus {
   nlohmann::json values = nlohmann::json::object();
   bool config_dirty = true;
-  bool identity_dirty = true;
   bool controllers_dirty = true;
   bool trusted_dirty = true;
 
   void Reset() {
     values.clear();
-    config_dirty = identity_dirty = controllers_dirty = trusted_dirty = true;
+    config_dirty = controllers_dirty = trusted_dirty = true;
   }
 
   void Merge(const nlohmann::json& update) {
@@ -31,7 +30,6 @@ struct LocalHostStatus {
           (!values.contains(field) || update.at(field) != values.at(field));
     };
     config_dirty |= changed("config");
-    identity_dirty |= changed("identity") || changed("self_hosted");
     controllers_dirty |= changed("controllers");
     trusted_dirty |= changed("trusted");
     values.update(update);

@@ -18,13 +18,12 @@ async function connect(client: TerminalClient) {
     const status = await client.call("status");
     process.stdout.write("CrossDesk MCP · 终端画面\n");
     for (const d of devices)
-      process.stdout.write(`${d.device_alias} (${d.device_id})\n`);
-    const selected = (await ask(`设备别名或 9 位 ID${status.device_alias ? ` [${status.device_alias}]` : ""}：`)) || status.device_alias;
+      process.stdout.write(`${d.device_alias} (${d.endpoint}:${d.port})\n`);
+    const selected = (await ask(`设备别名或 IP/域名${status.device_alias ? ` [${status.device_alias}]` : ""}：`)) || status.device_alias;
     const device = devices.find((d: Data) => d.device_alias === selected);
     const args: Data = device ? { device_alias: selected } : {
-      device_id: selected,
-      server: (await ask(`服务器 [${defaults.server}]：`)) || defaults.server,
-      port: Number((await ask(`端口 [${defaults.port}]：`)) || defaults.port),
+      endpoint: selected,
+      port: Number((await ask(`默认端口 [${defaults.port}]：`)) || defaults.port),
     };
     args.mode = (await ask("允许 Agent 操作？[y/N]：")).toLowerCase() === "y" ? "control" : "observe";
     args.display_index = Number((await ask("显示器索引 [0]：")) || "0");

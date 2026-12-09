@@ -91,22 +91,9 @@ Thumbnail::Thumbnail(std::string save_path, unsigned char* aes128_key,
 
 namespace {
 
-bool IsRemoteId(const std::string& id) {
-  return id.size() == 9 &&
-         std::all_of(id.begin(), id.end(),
-                     [](unsigned char c) { return c >= '0' && c <= '9'; });
-}
-
 bool IsIncomingRecordId(const std::string& id) {
   return id.size() == 73 && id.compare(0, 9, "incoming-") == 0 &&
          id.find_first_not_of("0123456789abcdef", 9) == std::string::npos;
-}
-
-bool IsPublicControllerId(const std::string& id) {
-  return IsRemoteId(id) ||
-         (id.size() == 13 &&
-          (id.compare(0, 4, "cli-") == 0 || id.compare(0, 4, "web-") == 0) &&
-          IsRemoteId(id.substr(4)));
 }
 
 bool SetConnectionTime(const std::filesystem::path& path, int64_t connected_at) {
@@ -153,29 +140,11 @@ std::string Thumbnail::LanRecordId(const std::string& address, unsigned port) {
   return "lan-" + Digest("lan_endpoint/" + address + "/" + std::to_string(port));
 }
 
-std::string Thumbnail::IncomingCloudControllerId(const std::string& wire_id) {
-  const auto id = wire_id.substr(0, wire_id.find('@'));
-  if (id.empty()) return {};
-  if (id.compare(0, 2, "C-") == 0 && IsRemoteId(id.substr(2)))
-    return id.substr(2);
-  if (IsPublicControllerId(id)) return id;
-  return "peer-" + Digest(id).substr(0, 12);
-}
-
-std::string Thumbnail::IncomingRecordId(const std::string& controller_id,
-                                        bool lan) {
-  if (lan) {
-    if (!lan::IsIpAddress(controller_id) ||
-        lan::NormalizeAddress(controller_id) != controller_id)
-      return {};
-  } else {
-    const bool anonymized =
-        controller_id.size() == 17 && controller_id.compare(0, 5, "peer-") == 0 &&
-        controller_id.find_first_not_of("0123456789abcdef", 5) == std::string::npos;
-    if (!IsPublicControllerId(controller_id) && !anonymized) return {};
-  }
-  return "incoming-" + Digest((lan ? "lan_controller/" : "cloud_controller/") +
-                              controller_id);
+std::string Thumbnail::IncomingRecordId(const std::string& controller_id) {
+  if (!lan::IsIpAddress(controller_id) ||
+      lan::NormalizeAddress(controller_id) != controller_id)
+    return {};
+  return "incoming-" + Digest("lan_controller/" + controller_id);
 }
 
 uint64_t Thumbnail::RecordGeneration(const std::string& id) {
@@ -214,7 +183,7 @@ bool Thumbnail::WriteRecord(const RecentConnection& connection) {
                            {"host_name", connection.remote_host_name},
                            {"platform", HostPlatformName(connection.platform)}};
   if (!connection.controller_id.empty()) {
-    record["kind"] = connection.incoming_lan ? "incoming_lan" : "incoming_cloud";
+    record["kind"] = "incoming_lan";
     record["controller_id"] = connection.controller_id;
     record["connected_at"] = connection.connected_at;
   } else {
@@ -222,7 +191,7 @@ bool Thumbnail::WriteRecord(const RecentConnection& connection) {
         ? AES_encrypt(connection.password, aes128_key_, aes128_iv_) : "";
     if (connection.remember_password && password.empty()) return false;
     const bool domain = lan::IsDnsName(connection.lan.address);
-    record["kind"] = connection.lan.address.empty() ? "cloud_id" : "lan_direct";
+    record["kind"] = "lan_direct";
     record["lan"] = {{"address", connection.lan.address},
                      {"port", connection.lan.port}};
     record["password"] = domain ? "" : password;
@@ -274,35 +243,32 @@ bool Thumbnail::ReadRecord(const std::filesystem::path& path,
     const auto kind = record.value("kind", "cloud_id");
     connection->remote_host_name = record.value("host_name", "");
     connection->platform = ParseHostPlatform(record.value("platform", "unknown"));
-    if (kind == "incoming_lan" || kind == "incoming_cloud") {
-      connection->incoming_lan = kind == "incoming_lan";
+    if (kind == "incoming_lan") {
+      connection->incoming_lan = true;
       connection->controller_id = record.at("controller_id").get<std::string>();
       const auto& timestamp = record.at("connected_at");
       if (!timestamp.is_number_integer()) return false;
       connection->connected_at = timestamp.get<int64_t>();
       return connection->connected_at > 0 && IsIncomingRecordId(connection->remote_id) &&
-             connection->remote_id ==
-                 IncomingRecordId(connection->controller_id, connection->incoming_lan);
+             connection->remote_id == IncomingRecordId(connection->controller_id);
     }
-    if (kind == "lan_direct") {
-      const auto& target = record.at("lan");
-      connection->lan = {target.at("address"), target.at("port")};
-      const auto legacy_device = target.value("device_id", "");
-      const bool legacy_id = legacy_device.size() == 32 &&
-          connection->remote_id == "lan-" + Digest("lan_direct/" + legacy_device);
-      if (!IsLanRecordId(connection->remote_id) ||
-          (!legacy_id &&
-           connection->remote_id !=
-               LanRecordId(connection->lan.address, connection->lan.port)) ||
-          !connection->lan.port || connection->lan.port > 65535 ||
-          connection->lan.address.empty() ||
-          (lan::IsDnsName(connection->lan.address)
-               ? lan::ParseDialEndpoint(connection->lan.address,
-                                        connection->lan.port)
-                         .host != connection->lan.address
-               : !lan::IsIpAddress(connection->lan.address)))
-        return false;
-    } else if (kind != "cloud_id" || !IsRemoteId(connection->remote_id))
+    if (kind != "lan_direct") return false;
+    const auto& target = record.at("lan");
+    connection->lan = {target.at("address"), target.at("port")};
+    const auto legacy_device = target.value("device_id", "");
+    const bool legacy_id = legacy_device.size() == 32 &&
+        connection->remote_id == "lan-" + Digest("lan_direct/" + legacy_device);
+    if (!IsLanRecordId(connection->remote_id) ||
+        (!legacy_id &&
+         connection->remote_id !=
+             LanRecordId(connection->lan.address, connection->lan.port)) ||
+        !connection->lan.port || connection->lan.port > 65535 ||
+        connection->lan.address.empty() ||
+        (lan::IsDnsName(connection->lan.address)
+             ? lan::ParseDialEndpoint(connection->lan.address,
+                                      connection->lan.port)
+                       .host != connection->lan.address
+             : !lan::IsIpAddress(connection->lan.address)))
       return false;
     std::string password;
     const bool domain = lan::IsDnsName(connection->lan.address);
@@ -353,9 +319,9 @@ int Thumbnail::SetSavePreviews(bool enabled) {
 
 int Thumbnail::SaveIncomingConnection(const RecentConnection& connection,
                                       uint64_t generation) {
-  if (connection.connected_at <= 0 || !IsIncomingRecordId(connection.remote_id) ||
-      connection.remote_id != IncomingRecordId(connection.controller_id,
-                                               connection.incoming_lan))
+  if (!connection.incoming_lan || connection.connected_at <= 0 ||
+      !IsIncomingRecordId(connection.remote_id) ||
+      connection.remote_id != IncomingRecordId(connection.controller_id))
     return -1;
   std::lock_guard lock(mutex_);
   if (generation != RecordGeneration(connection.remote_id)) return 0;
@@ -390,9 +356,8 @@ int Thumbnail::SaveToThumbnail(const char* nv12, int width, int height,
   std::lock_guard lock(mutex_);
   if (generation != RecordGeneration(remote_id)) return 0;
   // Successful connections are history even without saved credentials.
-  if (lan ? (!IsLanRecordId(remote_id) ||
-             remote_id != LanRecordId(lan->address, lan->port))
-          : !IsRemoteId(remote_id))
+  if (!lan || !IsLanRecordId(remote_id) ||
+      remote_id != LanRecordId(lan->address, lan->port))
     return -1;
   RecentConnection connection;
   if (!ReadRecord(std::filesystem::path(save_path_) / (remote_id + ".json"),
@@ -444,61 +409,6 @@ int Thumbnail::LoadThumbnailLocked(
     if (ReadRecord(path, &connection))
       records.emplace(connection.remote_id, connection);
   }
-  for (const auto& path : paths) {
-    const auto filename = path.filename().string();
-    if (filename.size() < 10 || !IsRemoteId(filename.substr(0, 9)) ||
-        (filename[9] != 'Y' && filename[9] != 'N'))
-      continue;
-    const auto remote_id = filename.substr(0, 9);
-    if (!records.count(remote_id)) {
-      RecentConnection connection;
-      connection.remote_id = remote_id;
-      connection.remember_password = filename[9] == 'Y';
-      const auto separator = filename.find('@', 10);
-      if (connection.remember_password && separator == std::string::npos)
-        continue;
-      connection.remote_host_name =
-          filename.substr(10, connection.remember_password ? separator - 10
-                                                           : std::string::npos);
-      if (connection.remember_password) {
-        connection.password = AES_decrypt(filename.substr(separator + 1),
-                                          aes128_key_, aes128_iv_);
-        if (connection.password.empty()) {
-          result = -1;
-          continue;
-        }
-      }
-      if (!WriteRecord(connection)) {
-        result = -1;
-        recent_connections.emplace_back(ConnectionKey(connection), connection);
-        continue;
-      }
-      const auto metadata =
-          std::filesystem::path(save_path_) / (remote_id + ".json");
-      std::filesystem::last_write_time(metadata,
-                                       std::filesystem::last_write_time(path));
-      records.emplace(remote_id, connection);
-    }
-    auto& connection = records.at(remote_id);
-    if (save_previews_ && connection.image_path.empty()) {
-      const auto image =
-          std::filesystem::path(save_path_) / (remote_id + ".png");
-      std::error_code error;
-      std::filesystem::copy_file(
-          path, image, std::filesystem::copy_options::overwrite_existing,
-          error);
-      if (error) {
-        // Keep the original preview available and retry migration next load.
-        connection.image_path = path;
-        result = -1;
-        continue;
-      }
-      connection.image_path = image;
-    }
-    std::error_code error;
-    std::filesystem::remove(path, error);
-    if (error) result = -1;
-  }
   // Sort by metadata timestamps, unaffected by preview deletion or migration.
   for (const auto& path : FindThumbnailPath(save_path_)) {
     if (path.extension() == ".json") {
@@ -507,7 +417,7 @@ int Thumbnail::LoadThumbnailLocked(
         recent_connections.emplace_back(ConnectionKey(it->second), it->second);
       }
     } else if (!save_previews_ && path.extension() == ".png" &&
-               (IsRemoteId(path.stem().string()) || IsLanRecordId(path.stem().string()) ||
+               (IsLanRecordId(path.stem().string()) ||
                 IsIncomingRecordId(path.stem().string()))) {
       std::error_code error;
       std::filesystem::remove(path, error);
@@ -593,18 +503,7 @@ int Thumbnail::DeleteThumbnail(const std::string& filename_keyword) try {
                               (filename_keyword + extension));
     return 0;
   }
-  const auto remote_id = filename_keyword.substr(0, 9);
-  if (!IsRemoteId(remote_id)) return -1;
-  ClaimRecordGeneration(remote_id);
-  for (const auto& entry : std::filesystem::directory_iterator(save_path_)) {
-    const auto name = entry.path().filename().string();
-    if (entry.is_regular_file() && name.size() > 9 &&
-        name.substr(0, 9) == remote_id &&
-        (name[9] == '.' || name[9] == 'Y' || name[9] == 'N')) {
-      std::filesystem::remove(entry.path());
-    }
-  }
-  return 0;
+  return -1;
 } catch (const std::filesystem::filesystem_error& error) {
   LOG_ERROR("Could not delete recent connection: {}", error.code().message());
   return -1;

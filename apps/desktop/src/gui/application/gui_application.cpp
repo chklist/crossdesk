@@ -99,21 +99,14 @@
 #include "platform/linux/gui/tray/linux_tray.h"
 #include "platform/linux/gui/wayland_activation.h"
 #include "platform/linux/headless/headless_console.h"
-// Xlib defines Status as a macro, which collides with UpdateChecker::Status.
+// Xlib defines Status as a macro.
 #undef Status
 #endif
 #include "rd_log.h"
 #include "server_window_state.h"
-#include "signal_server_settings.h"
 #include <minirtc.h>
-#include "ui/announcement_text.h"
 #include "ui/model_update.h"
-#include "ui/release_notes_text.h"
 #include "ui/ui_localization.h"
-#include "update_checker.h"
-#if CROSSDESK_HAS_UPDATER
-#include "updater/update_controller.h"
-#endif
 #include "window_geometry.h"
 #include "window_presentation.h"
 
@@ -121,6 +114,27 @@ namespace crossdesk {
 namespace {
 
 using namespace std::chrono_literals;
+
+bool IsNewerVersion(std::string_view current, std::string_view candidate) {
+  auto parse = [](std::string_view text) {
+    if (!text.empty() && (text.front() == 'v' || text.front() == 'V'))
+      text.remove_prefix(1);
+    std::array<int, 3> parts{0, 0, 0};
+    size_t idx = 0;
+    for (size_t i = 0; i < text.size() && idx < parts.size(); ++i) {
+      const char ch = text[i];
+      if (ch >= '0' && ch <= '9') {
+        parts[idx] = parts[idx] * 10 + (ch - '0');
+      } else if (ch == '.') {
+        ++idx;
+      } else {
+        break;
+      }
+    }
+    return parts;
+  };
+  return parse(candidate) > parse(current);
+}
 
 bool SupportsControlHandCursor([[maybe_unused]] const slint::Window& window) {
 #if defined(_WIN32)
@@ -155,37 +169,6 @@ bool SupportsControlHandCursor([[maybe_unused]] const slint::Window& window) {
   // AppKit supplies pointingHandCursor; other adapters resolve pointer.
   return true;
 #endif
-}
-
-std::optional<std::string> GenerateRandomPassword(std::string_view current) {
-  constexpr std::string_view alphabet =
-      "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-  constexpr auto unbiased_limit = 256 - 256 % alphabet.size();
-  std::string password;
-  do {
-    password.clear();
-    while (password.size() < 6) {
-      unsigned char value;
-      if (RAND_bytes(&value, sizeof(value)) != 1) {
-        return std::nullopt;
-      }
-      // Reject the incomplete bucket so every character is equally likely.
-      if (value < unbiased_limit) {
-        password.push_back(alphabet[value % alphabet.size()]);
-      }
-    }
-  } while (password == current ||
-           password.find_first_not_of("0123456789") == std::string::npos);
-  return password;
-}
-
-std::string CreatePasswordChangeRequestId(uint64_t sequence) {
-  const auto timestamp = std::chrono::system_clock::now()
-                             .time_since_epoch()
-                             .count();
-  std::random_device random;
-  return std::to_string(timestamp) + "-" + std::to_string(random()) + "-" +
-         std::to_string(sequence);
 }
 
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
@@ -437,42 +420,6 @@ void RegisterFontAwesome(slint::Window& window) {
     LOG_ERROR("Failed to register Font Awesome for Slint window: {}",
               error->data());
   }
-}
-
-std::string FormatPeerId(const char* id) {
-  if (!id) {
-    return {};
-  }
-  std::string compact(id);
-  if (compact.size() != 9) {
-    return compact;
-  }
-  compact.insert(3, " ");
-  compact.insert(7, " ");
-  return compact;
-}
-
-std::string FormatRemotePeerIdInput(std::string_view input) {
-  std::string digits = gallery::Workspace::NormalizeId(std::string(input));
-  digits.erase(std::remove_if(digits.begin(), digits.end(),
-                              [](unsigned char c) {
-                                return c < '0' || c > '9';
-                              }),
-               digits.end());
-  if (digits.size() > 9) {
-    digits.resize(9);
-  }
-  if (digits.size() > 3) {
-    digits.insert(3, " ");
-  }
-  if (digits.size() > 7) {
-    digits.insert(7, " ");
-  }
-  return digits;
-}
-
-std::string CompactPeerId(std::string id) {
-  return gallery::Workspace::NormalizeId(id);
 }
 
 std::string Trim(std::string value) {
@@ -1187,16 +1134,11 @@ struct GuiApplication::SlintUi {
   float pointer_x = 0, pointer_y = 0;
   std::set<int> pressed_mouse_buttons;
   PointerMotion pointer_motion;
-  uint64_t announcement_version = UINT64_MAX;
-  std::string announcement_selected_id, announcement_selected_revision;
   // Share the window shell and dialogs, but keep each component's UI state and
   // native window independent. Only the wall instance ever uses gallery mode.
   slint::ComponentHandle<ui::MainWindow> main = ui::MainWindow::create();
   slint::ComponentHandle<ui::MainWindow> wall = ui::MainWindow::create();
   auto& Window(bool gallery) { return gallery ? wall : main; }
-  std::shared_ptr<slint::VectorModel<ui::ReleaseNoteBlock>>
-      release_note_blocks_model =
-          std::make_shared<slint::VectorModel<ui::ReleaseNoteBlock>>();
   std::map<std::string, StreamView> streams;
   bool releasing_input = false;
   bool gallery_previous_mouse_control = false;
@@ -1305,21 +1247,8 @@ int GuiApplication::Run(bool login_launch) {
   if (!activation_error.empty()) LOG_WARN("{}", activation_error);
 #endif
   cache_path_ = path_manager_->GetCachePath().string();
-  announcements_.SetStorageDirectory(path_manager_->GetCachePath() /
-                                     "announcement_reads");
   if (!config_center_)
     config_center_ = std::make_unique<ConfigCenter>(cache_path_ + "/config.ini");
-#if defined(__linux__) && !defined(__OHOS__)
-  if (config_center_->IsIpDirectOnly() &&
-      (HeadlessConsole::Instance().active() || std::getenv("CROSSDESK_HEADLESS_ACTIVE"))) {
-    auto& console = HeadlessConsole::Instance();
-    console.SetLanguage(static_cast<int>(config_center_->GetLanguage()));
-    const auto message = console.Text("console_ip_only_unsupported");
-    console.Notify(message);
-    LOG_ERROR("{}", message);
-    return -1;
-  }
-#endif
 #ifdef _WIN32
   if (SupportsServiceAutostart() && SharedHostIdentity::Configured()) {
     // User-session features attach after unlock; the persistent host keeps
@@ -1365,14 +1294,6 @@ int GuiApplication::Run(bool login_launch) {
 
   LOG_INFO("CrossDesk version: {} (Slint UI)", CROSSDESK_VERSION);
 
-  strncpy(signal_server_ip_self_, config_center_->GetSignalServerHost().c_str(),
-          sizeof(signal_server_ip_self_) - 1);
-  const int signal_port = config_center_->GetSignalServerPort();
-  if (signal_port > 0 && signal_port <= 65535) {
-    std::snprintf(signal_server_port_self_, sizeof(signal_server_port_self_),
-                  "%d", signal_port);
-  }
-
 #if defined(__linux__) && !defined(__OHOS__)
   try {
     if (!InitializeSettings()) return -1;
@@ -1400,8 +1321,7 @@ int GuiApplication::Run(bool login_launch) {
 #if defined(__linux__) && !defined(__OHOS__)
   HeadlessConsole::Instance().BindSettings(
       config_center_.get(), [this] {
-        std::lock_guard<std::mutex> lock(password_change_mutex_);
-        return HasActiveSession() || password_change_pending_ || credential_recovery_in_progress_;
+        return HasActiveSession();
       }, [this](SettingEffect effect) {
         ApplySettingsFromConfig(effect == SettingEffect::reconnect);
       });
@@ -1422,10 +1342,6 @@ int GuiApplication::Run(bool login_launch) {
   LOG_INFO("Slint backend: {}; {}", backend.backend, backend.diagnostic);
 #endif
   InitializeModules();
-  update_checker_ = std::make_unique<UpdateChecker>(CROSSDESK_VERSION);
-#if CROSSDESK_HAS_UPDATER
-  updater_ = std::make_unique<updater::Controller>(path_manager_->GetCachePath());
-#endif
   InitializeUi();
   InitializeLan();
 #ifndef __OHOS__
@@ -1462,7 +1378,7 @@ void GuiApplication::InitializeLogger() { InitLogger(exec_log_path_); }
 bool GuiApplication::InitializeSettings() {
   settings_.Load();
   if (!settings_.UpgradeHistory()) return false;
-  settings_.SelectHistoryServer();
+  settings_.InitializeHistory();
   settings_.ApplyPreviewPreference();
   ReloadRecentConnections();
   if (!remote_resolutions_.Load(
@@ -1529,7 +1445,9 @@ void GuiApplication::InitializeModules() {
     return;
   }
   devices_.Initialize();
-  CreateConnectionPeer();
+#ifdef _WIN32
+  CreateLocalHostProxy();
+#endif
   modules_inited_ = true;
 }
 
@@ -1582,10 +1500,6 @@ void GuiApplication::InitializeUi() {
     }
     ui_->main->set_config_warning(UiText(details));
   }
-  for (const auto& window : {ui_->main, ui_->wall})
-    window->set_ip_direct_enabled(config_center_->IsIpDirectEnabled());
-  ui_->main->set_lan_mode(config_center_->GetConnectionMode() ==
-                          ConfigCenter::CONNECTION_MODE::DIRECT_IP);
 #if _WIN32
   ui_->session_end.Start();
   if (!ui_->window_shortcut.Start([this](HWND target) {
@@ -1627,7 +1541,6 @@ void GuiApplication::InitializeUi() {
   // Set this only at startup so dismissing the notice lasts until exit.
   ui_->main->set_wayland_notice_open(is_wayland_session);
 #endif
-  ui_->main->set_release_note_blocks(ui_->release_note_blocks_model);
   RegisterFontAwesome(ui_->main->window());
   ui_->main->set_recent_connections(ui_->recent_model);
   LoadHistoryWorkspace();
@@ -1637,8 +1550,6 @@ void GuiApplication::InitializeUi() {
   ui_->wall->set_gallery_mode(true);
   ui_->wall->set_custom_titlebar(ui_->main->get_custom_titlebar());
   ui_->wall->set_wayland_titlebar(ui_->main->get_wayland_titlebar());
-  ui_->wall->set_release_note_blocks(ui_->release_note_blocks_model);
-  ui_->wall->set_update_open(false);
   RegisterFontAwesome(ui_->wall->window());
   // The first DeskHub window is 960 x 720 logical pixels including its titlebar.
   // Slint sizes the client area, which excludes native window decorations.
@@ -1829,13 +1740,12 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   auto& main = ui_->Window(gallery_window);
   main->set_language_index(language_button_value_);
   main->set_codec_index(video_encode_format_button_value_);
-  main->set_ip_direct_enabled_draft(config_center_->IsIpDirectEnabled());
-  main->set_ip_only_draft(config_center_->IsIpDirectOnly());
-  main->set_can_change_ip_only(CanChangeIpOnlyPolicy());
   main->set_settings_save_error("");
   try {
     bool listen_all = true;
-    if (lan_) {
+    if (managed_host_frontend_) {
+      listen_all = local_host_status_.values.value("lan_listen_all", true);
+    } else if (lan_) {
       listen_all = lan_->identity().listen_all();
     } else {
       const auto directory = path_manager_->GetConfigPath() / "lan";
@@ -1851,8 +1761,6 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
     main->set_settings_save_error(
         main->global<ui::LanStrings>().invoke_error_message(UiText(error.what())));
   }
-  main->set_force_relay_enabled(config_center_->IsForceRelay());
-  main->set_self_hosted_enabled(enable_self_hosted_);
 #ifdef _WIN32
   // The machine setting can also be changed by the CLI or another admin.
   enable_autostart_ = config_center_->IsEnableAutostart();
@@ -1901,9 +1809,6 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
 #else
   main->set_file_save_path(file_transfer_save_path_buf_);
 #endif
-  main->set_server_host(signal_server_ip_self_);
-  main->set_server_port(signal_server_port_self_);
-  main->set_self_host_settings_error("");
   main->set_gallery_resolution_index(ui_->gallery.stream_settings.resolution);
   main->set_gallery_frame_rate_index(ui_->gallery.stream_settings.FrameRateIndex());
   main->set_gallery_resolution_draft(ui_->gallery.stream_settings.resolution);
@@ -1932,16 +1837,6 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
       SendKeyInput(std::string(text), pressed, ctrl, alt, shift, meta);
   });
   main->on_open_gallery([this] { ShowGalleryWindow(); });
-  main->on_connection_mode_changed([this, main](bool lan_mode) {
-    if (!IdConnectionsAllowed()) return;
-    const auto mode = lan_mode ? ConfigCenter::CONNECTION_MODE::DIRECT_IP
-                               : ConfigCenter::CONNECTION_MODE::DEVICE_ID;
-    if (config_center_->SetConnectionMode(mode) != 0) {
-      LOG_WARN("Could not save connection mode preference");
-      main->set_offline_warning(UiText(
-          localization::Literal("无法保存连接模式，下次启动可能不会恢复当前模式。", localization_language_index_)));
-    }
-  });
   main->on_toggle_gallery_fullscreen(
       [this] { ToggleGalleryFullscreen(); });
   main->on_gallery_action(
@@ -1962,17 +1857,11 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     SyncGallery();
     return true;
   });
-  main->on_gallery_add_device(
-      [this](slint::SharedString id, slint::SharedString password,
-             slint::SharedString group, bool remember) {
-        return AddGalleryDevice(std::string(id), std::string(password),
-                                std::string(group), remember);
-      });
   main->on_gallery_add_ip(
       [this](slint::SharedString endpoint, slint::SharedString password,
              slint::SharedString group, bool remember) {
         return AddGalleryDevice(std::string(endpoint), std::string(password),
-                                std::string(group), remember, true);
+                                std::string(group), remember);
       });
   main->on_gallery_import_recent([this](slint::SharedString group) {
     return ImportGalleryRecent(std::string(group));
@@ -2001,53 +1890,6 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   main->on_delete_group([this](slint::SharedString name) {
     return DeleteGroup(std::string(name));
   });
-  main->on_delete_announcement([this](slint::SharedString id,
-                                          slint::SharedString revision) {
-    const auto parse = [](const slint::SharedString& value)
-        -> std::optional<int64_t> {
-      const std::string_view text(value.data());
-      int64_t number = 0;
-      const auto result =
-          std::from_chars(text.data(), text.data() + text.size(), number);
-      if (result.ec != std::errc{} ||
-          result.ptr != text.data() + text.size() || number <= 0)
-        return std::nullopt;
-      return number;
-    };
-    const auto announcement_id = parse(id);
-    const auto announcement_revision = parse(revision);
-    if (!announcement_id || !announcement_revision) return;
-    announcements_.Dismiss(*announcement_id, *announcement_revision);
-    SyncAnnouncements();
-  });
-  main->on_refresh_announcements([this] { announcements_.Refresh(); });
-  main->on_read_all_announcements([this] {
-    announcements_.ReadAll();
-    SyncAnnouncements();
-  });
-  main->on_open_announcement_link([this](slint::SharedString link) {
-    const std::string url(link);
-    if (announcement_text::IsWebUrl(url)) OpenUrl(url);
-  });
-  main->on_load_more_announcements([this] {
-    announcements_.LoadMore();
-    SyncAnnouncements();
-  });
-  main->on_open_announcement([this](slint::SharedString id,
-                                         slint::SharedString revision) {
-    const auto snapshot = announcements_.Get();
-    for (const auto& item : snapshot.items) {
-      if (std::to_string(item["id"].get<int64_t>()) != id.data() ||
-          std::to_string(item["revision"].get<int64_t>()) != revision.data())
-        continue;
-      ui_->announcement_selected_id = id.data();
-      ui_->announcement_selected_revision = revision.data();
-      ui_->announcement_version = UINT64_MAX;
-      announcements_.Read(item["id"], item["revision"]);
-      SyncAnnouncements();
-      break;
-    }
-  });
   main->window().on_close_requested([this, main] {
     // Closing DeskHub disconnects its remote sessions. The connection window
     // still minimizes to the tray without terminating the application.
@@ -2074,40 +1916,28 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     else MinimizeMainWindowToTray();
     main->hide();
   });
-  main->on_copy_local_id([this] {
-    if (!SDL_SetClipboardText(client_id_)) {
-      LOG_WARN("Copy local id failed: {}", SDL_GetError());
-      return false;
-    }
-    return true;
-  });
   main->on_copy_password([this](slint::SharedString password) {
     return !password.empty() && clipboard_.SetLocalTextWithoutSync(std::string(password));
   });
-  main->on_signal_reconnect_requested([this](bool register_device) {
-#ifdef _WIN32
-    if (DetachedHostFrontend() && service_host_in_other_session_) {
-      offline_warning_text_ = localization::host_other_session[localization_language_index_];
-      show_offline_warning_window_ = true;
-      return;
-    }
-#endif
-    LOG_INFO("Signal reconnect requested from the status bar");
-    if (ForceSignalReconnect(register_device) != 0) {
-      LOG_WARN("Signal reconnect could not be started");
-      offline_warning_text_ = localization::host_reconnect_failed[localization_language_index_];
-      show_offline_warning_window_ = true;
-    }
-  });
-  main->on_toggle_password_visibility([this, main] {
-    show_password_ = !show_password_;
-    main->set_password_visible(show_password_);
-  });
   main->on_reset_password([this, main](slint::SharedString value) {
     const std::string password(value);
-    if (!main->get_lan_mode()) return RequestPasswordChange(password);
     if (!lan::ValidPassword(password)) return false;
-    if (!LanAvailable()) return true;  // The initialization error is shown on the main view.
+#ifdef _WIN32
+    if (managed_host_frontend_) {
+      lan_error_.clear();
+      if (!SendLocalHostCommand({{"op", "lan_set_password"},
+                                 {"request", ++pending_lan_op_request_},
+                                 {"password", password}})) {
+        lan_error_ = service_host_in_other_session_
+            ? localization::host_other_session[localization_language_index_]
+            : "Busy";
+      } else {
+        main->set_lan_password_pending(true);
+      }
+      return true;
+    }
+#endif
+    if (!LanAvailable()) return true;
     try {
       lan_error_.clear();
       lan_->SetPassword(password);
@@ -2117,17 +1947,36 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     }
     return true;
   });
-  main->on_refresh_password([this] {
-    const auto password = GenerateRandomPassword(password_saved_);
-    if (!password) {
-      LOG_ERROR("Could not generate a random password");
-      offline_warning_text_ = localization::failed[localization_language_index_];
-      show_offline_warning_window_ = true;
-      return;
-    }
-    RequestPasswordChange(*password);
-  });
   main->on_lan_select_address([this, main](slint::SharedString address) {
+#ifdef _WIN32
+    if (managed_host_frontend_) {
+      const std::string target(address);
+      int port_value = 52888;
+      if (local_host_status_.values.contains("lan_interfaces") &&
+          local_host_status_.values["lan_interfaces"].is_array()) {
+        for (const auto& iface : local_host_status_.values["lan_interfaces"]) {
+          if (iface.value("address", "") == target) {
+            port_value = iface.value("port", 52888);
+            break;
+          }
+        }
+      }
+      if (!SendLocalHostCommand({{"op", "lan_select_address"},
+                                 {"request", ++pending_lan_op_request_},
+                                 {"address", target}})) {
+        main->set_lan_endpoint_error(UiText("Busy"));
+        return false;
+      }
+      const auto port = UiText(std::to_string(port_value));
+      main->set_lan_listener_ip(address);
+      main->set_lan_listener_ipv6(target.find(':') != std::string::npos);
+      main->set_lan_listener_port(port);
+      main->set_lan_local_port(port);
+      main->set_lan_port_dirty(false);
+      main->set_lan_endpoint_error("");
+      return true;
+    }
+#endif
     if (!LanAvailable()) {
       main->set_lan_endpoint_error(UiText(lan_error_.empty() ? "Busy" : lan_error_));
       return false;
@@ -2151,12 +2000,39 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   });
   main->on_lan_configure([this, main](slint::SharedString address,
                                       slint::SharedString port) {
+    uint16_t port_number = 0;
+    try {
+      port_number = lan::ParsePort(std::string(port));
+    } catch (const std::exception& error) {
+      main->set_lan_endpoint_error(UiText(error.what()));
+      return false;
+    }
+#ifdef _WIN32
+    if (managed_host_frontend_) {
+      if (!SendLocalHostCommand({{"op", "lan_configure"},
+                                 {"request", ++pending_lan_op_request_},
+                                 {"address", std::string(address)},
+                                 {"port", port_number}})) {
+        main->set_lan_endpoint_error(UiText("Busy"));
+        return false;
+      }
+      const auto normalized_port = UiText(std::to_string(port_number));
+      main->set_lan_listener_ip(address);
+      main->set_lan_listener_ipv6(std::string(address).find(':') !=
+                                  std::string::npos);
+      main->set_lan_listener_port(normalized_port);
+      main->set_lan_local_port(normalized_port);
+      main->set_lan_port_dirty(false);
+      lan_error_.clear();
+      main->set_lan_endpoint_error("");
+      return true;
+    }
+#endif
     if (!LanAvailable()) {
       main->set_lan_endpoint_error(UiText(lan_error_.empty() ? "Busy" : lan_error_));
       return false;
     }
     try {
-      const auto port_number = lan::ParsePort(std::string(port));
       lan_->Configure(std::string(address), port_number);
       const auto normalized_port = UiText(std::to_string(port_number));
       main->set_lan_listener_ip(address);
@@ -2174,6 +2050,13 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     }
   });
   main->on_lan_reset_password([this] {
+#ifdef _WIN32
+    if (managed_host_frontend_) {
+      lan_error_.clear();
+      SendLocalHostCommand({{"op", "lan_reset_password"}});
+      return;
+    }
+#endif
     if (LanAvailable()) {
       lan_error_.clear();
       lan_->ResetPassword();
@@ -2241,11 +2124,6 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     }
     main->set_lan_connecting(lan_connecting_ != nullptr);
     main->set_lan_message(UiText(lan_error_));
-  });
-  main->on_connect_requested(
-      [this](slint::SharedString id) { ConnectFromUi(std::string(id)); });
-  main->on_format_remote_id([](slint::SharedString value) {
-    return UiText(FormatRemotePeerIdInput(std::string_view(value)));
   });
   main->on_recent_connect(
       [this](slint::SharedString id) { ConnectFromUi(std::string(id)); });
@@ -2332,66 +2210,11 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
 #if defined(__OHOS__)
   main->on_refresh_autostart_status([] { RefreshHarmonyAutostartStatus(); });
 #endif
-  main->on_save_self_hosted_settings([this, main] {
-    // Stage the endpoint until the surrounding settings dialog is confirmed.
-    return ValidateSelfHostedSettingsFromUi(main->get_gallery_mode());
-  });
-  main->on_cancel_self_hosted_settings([this, main] {
-    main->set_self_host_settings_error("");
-    const std::string host = config_center_->GetSignalServerHost();
-    main->set_server_host(UiText(host));
-    const int signal_port = config_center_->GetSignalServerPort();
-    main->set_server_port(signal_port > 0
-                                   ? UiText(std::to_string(signal_port))
-                                   : slint::SharedString{});
-  });
-  main->on_cancel_update([this] {
-#if CROSSDESK_HAS_UPDATER
-    if (updater_ && updater_->busy()) updater_->Cancel();
-#endif
-  });
-  main->on_open_manual_download([this] {
-    const auto& latest = update_checker_->latest();
-    OpenUrl(latest && !latest->download_url.empty() ? latest->download_url
-                                                   : "https://crossdesk.cn");
-  });
-  main->on_open_download([this, main] {
-#if CROSSDESK_HAS_UPDATER
-    const auto& latest = update_checker_->latest();
-    if (updater_ && updater_->busy()) return;
-    if (updater_ && latest && updater_->Available(latest->update_envelope)) {
-      main->set_about_open(false);
-      main->set_update_open(true);
-      main->set_update_confirm_open(true);
-      return;
-    }
-#endif
-    main->invoke_open_manual_download();
-  });
-  main->on_confirm_update([this, main] {
-    if (!main->get_update_confirm_open()) return;
-    for (const auto& window : {ui_->main, ui_->wall})
-      window->set_update_confirm_open(false);
-#if CROSSDESK_HAS_UPDATER
-    const auto& latest = update_checker_->latest();
-    if (!updater_ || updater_->busy() || !latest ||
-        !updater_->Available(latest->update_envelope)) return;
-    updater_->Start(latest->update_envelope);
-    // Disable both windows immediately, before the next polling tick.
-    for (const auto& window : {ui_->main, ui_->wall}) {
-      window->set_update_install_busy(updater_->busy());
-      window->set_update_install_failed(
-          updater_->state() == updater::Controller::State::Failed);
-      window->set_update_install_status("");
-    }
-#endif
-  });
   about::Populate(ui_->Window(gallery_window));
   main->on_open_about_link([this](slint::SharedString url) {
     const std::string link(url);
     if (link.starts_with("https://")) OpenUrl(link);
   });
-  main->on_open_website([this] { OpenUrl("https://crossdesk.cn"); });
   main->on_open_vb_cable_website([this] { OpenUrl("https://vb-audio.com/Cable/"); });
   main->on_open_feedback_github([this, main] {
     if (!OpenUrl("https://github.com/kunkundi/crossdesk/issues/new/choose")) {
@@ -2417,10 +2240,6 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
         config_center_->SetLastPresentedRelease(CROSSDESK_VERSION) != 0) {
       LOG_WARN("Could not persist the displayed release version");
     }
-  });
-  main->on_check_for_updates([this] {
-    update_checker_->RequestCheck();
-    SyncMainWindow();
   });
   main->on_connection_cancel([this] {
     const auto props = FindRemoteSession(ui_->connection_dialog_remote_id);
@@ -2451,12 +2270,14 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     if (!props || password.empty() || password.size() > 6) {
       return;
     }
-    if (!props->connection_auth_.Begin(password)) return;
-    std::memset(props->remote_password_, 0, sizeof(props->remote_password_));
-    std::memcpy(props->remote_password_, password.data(), password.size());
-    props->remember_password_ = remember;
-    props->rejoin_ = true;
-    need_to_rejoin_ = true;
+    const auto direct = props->lan_session_;
+    const bool gallery = ui_->connection_dialog_gallery;
+    if (direct && !direct->target.address.empty()) {
+      const auto address = direct->target.address;
+      const auto port = direct->target.port;
+      DisconnectSession(props->remote_id_);
+      ConnectLan(address, port, password, remember, gallery);
+    }
   });
   main->on_open_permissions([this, main] {
 #ifdef __APPLE__
@@ -2668,10 +2489,6 @@ void GuiApplication::BindStreamCallbacks(StreamView& view) {
     }
     window->set_sensitivity_error("");
     SyncMacosModifierSwapSetting();
-  });
-  stream->on_dismiss_remote_update([&view] {
-    std::lock_guard lock(view.session->remote_version_mutex_);
-    view.session->remote_update_dismissed_ = true;
   });
   const auto close_window = [this, &view] {
     const auto& props = view.session;
@@ -3017,7 +2834,7 @@ void GuiApplication::UpdateTickInterval() {
       !ui_->streams.empty() || !ui_->file_browsers.empty() ||
       !ui_->batch_operations.empty() || show_connection_status_window_ ||
       !session_cleanup_tasks_.empty() || !controller_cleanup_tasks_.empty() ||
-      connection_peer_cleanup_.valid() || HasActiveSession();
+      HasActiveSession();
   // Tray actions, instance activation and incoming LAN requests are polled here.
   const auto interval = active ? 16ms : 100ms;
   if (ui_->timer.interval() != interval)
@@ -3046,38 +2863,110 @@ void GuiApplication::Tick() {
   TickControllerTrust();
   TickMicrophone();
   auto& lan_dialog = ui_->Window(ui_->wall->get_lan_open());
+#ifdef _WIN32
+  if (managed_host_frontend_) {
+    const auto& status = local_host_status_.values;
+    const bool attached = local_host_ && local_host_->Connected() && status.is_object();
+    const bool lan_listening = attached && status.value("lan_listening", false);
+    const bool lan_listen_all = status.value("lan_listen_all", true);
+    const bool lan_password_pending = attached && status.value("lan_password_pending", false);
+    const std::string lan_password =
+        attached ? status.value("lan_password", std::string{}) : std::string{};
+    const std::string address = status.value("lan_selected_address", std::string{});
+    const std::string host_lan_error =
+        attached ? status.value("lan_error", std::string{}) : std::string{};
+    ui_->main->set_lan_listen_all(lan_listen_all);
+    ui_->main->set_lan_password_pending(lan_password_pending);
+    ui_->main->set_lan_listening(lan_listening);
+    ui_->main->set_lan_new_password(UiText(lan_password));
+    struct HostLanInterface {
+      std::string address;
+      int port = 52888;
+      std::string error;
+    };
+    std::vector<HostLanInterface> available_interfaces;
+    if (status.contains("lan_interfaces") && status["lan_interfaces"].is_array()) {
+      for (const auto& iface : status["lan_interfaces"]) {
+        if (!iface.is_object()) continue;
+        available_interfaces.push_back({
+            iface.value("address", std::string{}),
+            iface.value("port", 52888),
+            iface.value("error", std::string{}),
+        });
+      }
+    }
+    const auto previous = ui_->main->get_lan_interfaces();
+    bool changed = !previous || previous->row_count() != available_interfaces.size();
+    for (size_t i = 0; !changed && i < available_interfaces.size(); ++i)
+      changed = std::string_view(previous->row_data(i).value()) !=
+                available_interfaces[i].address;
+    if (changed) {
+      std::vector<slint::SharedString> addresses;
+      addresses.reserve(available_interfaces.size());
+      std::vector<slint::SharedString> labels;
+      labels.reserve(available_interfaces.size());
+      for (const auto& network_interface : available_interfaces) {
+        const auto& ip = network_interface.address;
+        addresses.push_back(UiText(ip));
+        labels.push_back(
+            UiText(ip.find(':') == std::string::npos ? ip : "[" + ip + "]"));
+      }
+      ui_->main->set_lan_interface_labels(
+          std::make_shared<slint::VectorModel<slint::SharedString>>(
+              std::move(labels)));
+      ui_->main->set_lan_interfaces(
+          std::make_shared<slint::VectorModel<slint::SharedString>>(
+              std::move(addresses)));
+    }
+    const auto previous_address = std::string(ui_->main->get_lan_listener_ip());
+    auto display_address = previous_address.empty() ? address : previous_address;
+    int interface_index = -1;
+    for (size_t i = 0; i < available_interfaces.size(); ++i)
+      if (available_interfaces[i].address == display_address) {
+        interface_index = static_cast<int>(i);
+        break;
+      }
+    if (interface_index < 0) {
+      interface_index = available_interfaces.empty() ? -1 : 0;
+      display_address = interface_index == 0
+          ? available_interfaces.front().address : "";
+    }
+    const int port_num = interface_index >= 0 ? available_interfaces[interface_index].port : 52888;
+    const auto port = UiText(std::to_string(port_num));
+    if (previous_address != display_address) {
+      if (!previous_address.empty() && ui_->main->get_lan_port_dirty()) {
+        ui_->main->set_lan_access_warning_endpoint(UiText(previous_address));
+        ui_->main->set_lan_access_warning("Selected LAN interface is unavailable");
+      }
+      ui_->main->set_lan_port_dirty(false);
+      ui_->main->set_lan_endpoint_error("");
+      ui_->main->set_lan_local_port(port);
+    }
+    ui_->main->set_lan_listener_ip(UiText(display_address));
+    ui_->main->set_lan_listener_ipv6(display_address.find(':') !=
+                                     std::string::npos);
+    ui_->main->set_lan_listener_port(port);
+    ui_->main->set_lan_interface_index(interface_index);
+    ui_->main->set_lan_interface_draft_index(interface_index);
+    if (!ui_->main->get_lan_port_editing() && !ui_->main->get_lan_port_dirty())
+      ui_->main->set_lan_local_port(port);
+    std::string listener_error;
+    if (!attached) {
+      listener_error = host_lan_error;
+    } else if (display_address.empty() && !lan_listen_all) {
+      listener_error = "Selected LAN interface is unavailable";
+    } else if (interface_index >= 0) {
+      listener_error = available_interfaces[interface_index].error;
+    }
+    ui_->main->set_lan_listener_error(UiText(listener_error));
+    if (lan_error_.empty() && !host_lan_error.empty()) lan_error_ = host_lan_error;
+  } else
+#endif
   if (LanAvailable()) {
     const auto address = lan_->identity().settings().value("address", "");
     ui_->main->set_lan_listen_all(lan_->identity().listen_all());
     ui_->main->set_lan_password_pending(lan_->password_pending());
     ui_->main->set_lan_listening(lan_->listening());
-    if (lan_connecting_ && lan_connecting_->authorized) {
-      lan_dialog->set_lan_open(false);
-      lan_connecting_.reset();
-    } else if (lan_connecting_ && lan_connecting_->closing) {
-      const auto& observed = lan_connecting_->observed_host_key;
-      if (!observed.empty()) {
-        lan_dialog->set_lan_key_change(
-            UiText(lan_expected_key_ + "\n↓\n" + observed));
-        lan_dialog->set_lan_access_password("");
-        lan_expected_key_ = observed;
-        lan_saved_password_ = false;
-        lan_error_ = "HostKeyChanged";
-      }
-      lan_connecting_.reset();
-    }
-    lan_dialog->set_lan_connecting(lan_connecting_ != nullptr);
-    int retry_after = 0;
-    if (lan_dialog->get_lan_open()) {
-      try {
-        retry_after = lan_->RetryAfter(
-            std::string(lan_dialog->get_lan_remote_address()),
-            lan::ParsePort(std::string(lan_dialog->get_lan_remote_port())));
-      } catch (const std::exception&) {
-        // An incomplete address has no cooldown; input validation handles it.
-      }
-    }
-    lan_dialog->set_lan_retry_after(retry_after);
     if (auto password = lan_->TakeNewPassword(); !password.empty())
       ui_->main->set_lan_new_password(UiText(password));
     const auto& available_interfaces = lan_->interfaces();
@@ -3145,7 +3034,7 @@ void GuiApplication::Tick() {
                                 : lan_->ListenerError(display_address)));
     // Show failures one address at a time, without interrupting edits or another
     // dialog. A working listener must not clear another address's error.
-    if (ui_->main->get_lan_mode() && ui_->main->get_can_show_release_welcome() &&
+    if (ui_->main->get_can_show_release_welcome() &&
         !ui_->main->get_lan_port_editing() && !ui_->main->get_lan_port_dirty()) {
       if (auto issue = lan_->TakeListenerWarning()) {
         ui_->main->set_lan_access_warning_endpoint(
@@ -3154,28 +3043,85 @@ void GuiApplication::Tick() {
       }
     }
   }
+  if (LanAvailable()) {
+    if (lan_connecting_ && lan_connecting_->authorized) {
+      lan_dialog->set_lan_open(false);
+      lan_connecting_.reset();
+    } else if (lan_connecting_ && lan_connecting_->closing) {
+      const auto& observed = lan_connecting_->observed_host_key;
+      if (!observed.empty()) {
+        lan_dialog->set_lan_key_change(
+            UiText(lan_expected_key_ + "\n↓\n" + observed));
+        lan_dialog->set_lan_access_password("");
+        lan_expected_key_ = observed;
+        lan_saved_password_ = false;
+        lan_error_ = "HostKeyChanged";
+      }
+      lan_connecting_.reset();
+    }
+    lan_dialog->set_lan_connecting(lan_connecting_ != nullptr);
+    int retry_after = 0;
+    if (lan_dialog->get_lan_open()) {
+      try {
+        retry_after = lan_->RetryAfter(
+            std::string(lan_dialog->get_lan_remote_address()),
+            lan::ParsePort(std::string(lan_dialog->get_lan_remote_port())));
+      } catch (const std::exception&) {
+        // An incomplete address has no cooldown; input validation handles it.
+      }
+    }
+    lan_dialog->set_lan_retry_after(retry_after);
+  }
   const auto lan_message = lan_error_.rfind("ConnectionFailed", 0) == 0
                                ? std::string("ConnectionFailed")
                                : lan_error_;
   lan_dialog->set_lan_message(UiText(lan_message));
-  PollUpdateCheck();
   HandleSessionCleanup();
-  HandlePasswordChangeResult();
-  HandleCredentialRecovery();
-  if (!peer_ && (managed_host_frontend_ || IdConnectionsAllowed())) {
-    signal_connection_indicator_.Reset();
-    CreateConnectionPeer();
-  }
 #if defined(__linux__) && !defined(__OHOS__)
-  HeadlessConsole::Instance().Poll(
-      signal_connected_.load(),
-      [this](const std::string& password) { RequestPasswordChange(password); },
-      [this] {
-        const auto password = GenerateRandomPassword(password_saved_);
-        if (password) RequestPasswordChange(*password);
-        else HeadlessConsole::Instance().NotifyKey("console_random_failed");
-      },
-      [this] { exit_ = true; });
+  {
+    const bool lan_ready = LanAvailable() && lan_->listening();
+    std::string endpoint;
+    std::string lan_password;
+    if (lan_ready) {
+      endpoint = std::string(ui_->main->get_lan_listener_address());
+      lan_password = std::string(ui_->main->get_lan_new_password());
+    }
+    HeadlessConsole::Instance().SetLanEndpoint(endpoint, lan_password);
+    HeadlessConsole::Instance().Poll(
+        lan_ready,
+        [this](const std::string& password) {
+          if (!lan::ValidPassword(password)) {
+            HeadlessConsole::Instance().NotifyKey("console_password_invalid");
+            return;
+          }
+          if (!LanAvailable() || !lan_->listening()) {
+            HeadlessConsole::Instance().NotifyKey("console_password_offline");
+            return;
+          }
+          try {
+            lan_error_.clear();
+            lan_->SetPassword(password);
+            HeadlessConsole::Instance().NotifyKey("console_password_confirmed");
+          } catch (const std::exception& error) {
+            lan_error_ = error.what();
+            HeadlessConsole::Instance().NotifyKey("console_password_rejected");
+          }
+        },
+        [this] {
+          if (!LanAvailable() || !lan_->listening()) {
+            HeadlessConsole::Instance().NotifyKey("console_password_offline");
+            return;
+          }
+          try {
+            lan_error_.clear();
+            lan_->ResetPassword();
+            HeadlessConsole::Instance().NotifyKey("console_password_confirmed");
+          } catch (const std::exception&) {
+            HeadlessConsole::Instance().NotifyKey("console_random_failed");
+          }
+        },
+        [this] { exit_ = true; });
+  }
 #endif
 
   auto clipboard_update = ClipboardController::LocalUpdate::Poll;
@@ -3267,22 +3213,12 @@ void GuiApplication::Tick() {
       }
     }
   }
-  const auto now = std::chrono::steady_clock::now();
-
-  if (need_to_rejoin_ && now - last_rejoin_check_time_ >= 1s) {
-    last_rejoin_check_time_ = now;
-    HandlePendingRejoins();
-  }
-
   const bool was_reloading_recent_connections = reload_recent_connections_;
   HandleRecentConnections();
   if (was_reloading_recent_connections && !reload_recent_connections_) {
     ui_->recent_model_signature.clear();
     ui_->recent_preview_images.clear();
   }
-  HandleConnectionStatusChange();
-  HandlePendingPresenceProbe();
-  HandlePresenceProbeTimeout();
   HandlePrivacy();
   if (privacy_settings_changed_) {
     for (const auto& window : {ui_->main, ui_->wall})
@@ -3345,63 +3281,6 @@ void GuiApplication::Tick() {
   if (ui_->tray) ui_->tray->SyncDockVisibility();
 #endif
   UpdateTickInterval();
-}
-
-void GuiApplication::PollUpdateCheck() {
-#if CROSSDESK_HAS_UPDATER
-  if (updater_) {
-    // The event loop is running and initialization has completed.
-    static bool startup_confirmed = false;
-    if (!startup_confirmed) {
-      updater_->ConfirmStartup();
-      startup_confirmed = true;
-    }
-    if (updater_->Poll()) {
-      exit_ = true;
-      return;
-    }
-    const auto& latest = update_checker_->latest();
-    const bool can_install = latest && updater_->Available(latest->update_envelope);
-    const bool failed = updater_->state() == updater::Controller::State::Failed;
-    const int language = localization::detail::ClampLanguageIndex(localization_language_index_);
-    std::string status;
-    if (updater_->busy()) {
-      status = localization::update_preparing[language];
-      if (updater_->state() == updater::Controller::State::Downloading)
-        status += " " + std::to_string(updater_->progress()) + "%";
-    } else if (failed) {
-      status = (can_install ? localization::update_install_failed[language]
-                            : localization::update_install_failed_manual[language]) +
-               "\n" + updater_->error();
-    }
-    for (const auto& main : {ui_->main, ui_->wall}) {
-      main->set_update_install_available(can_install);
-      main->set_update_install_busy(updater_->busy());
-      main->set_update_install_failed(failed);
-      main->set_update_install_status(UiText(status));
-    }
-  }
-#endif
-  // The first tick runs after show()/event-loop startup. Poll never waits for
-  // networking and all application/model changes remain on this UI thread.
-  if (!update_checker_->Poll() ||
-      update_checker_->status() == UpdateChecker::Status::Failed) {
-    return;
-  }
-  const auto& info = *update_checker_->latest();
-  latest_version_ = "v" + info.version;
-  release_name_ = info.release_name;
-  release_notes_ = info.release_notes;
-  release_date_ = info.release_date;
-  update_available_ = update_checker_->update_available();
-  std::vector<ui::ReleaseNoteBlock> blocks;
-  for (const auto& parsed : release_notes_text::Parse(release_notes_)) {
-    ui::ReleaseNoteBlock block;
-    block.content = parsed.content;
-    block.section_gap = parsed.section_gap;
-    blocks.push_back(std::move(block));
-  }
-  ui_->release_note_blocks_model->set_vector(std::move(blocks));
 }
 
 void GuiApplication::ShareLocalCursorState() {
@@ -3571,267 +3450,6 @@ void GuiApplication::ShareLocalCursorState() {
   }
 }
 
-bool GuiApplication::RequestPasswordChange(const std::string &password) {
-  if (!IdConnectionsAllowed()) return false;
-#ifdef _WIN32
-  if (managed_host_frontend_) {
-    if (password.size() != 6 || password.find_first_not_of(
-        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != std::string::npos)
-      return false;
-    if (!SendLocalHostCommand({{"op", "password"}, {"password", password}})) {
-      offline_warning_text_ = service_host_in_other_session_
-          ? localization::host_other_session[localization_language_index_]
-          : localization::signal_disconnected[localization_language_index_];
-      show_offline_warning_window_ = true;
-    }
-    return true;
-  }
-#endif
-  const auto notify = [](const std::string& message) {
-#if defined(__linux__) && !defined(__OHOS__)
-    HeadlessConsole::Instance().NotifyKey(message.c_str());
-#else
-    (void)message;
-#endif
-  };
-  if (password.size() != 6 ||
-      password.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") !=
-          std::string::npos) {
-    notify("console_password_invalid");
-    return false;
-  }
-
-  if (!peer_ || !signal_connected_) {
-    offline_warning_text_ =
-        localization::signal_disconnected[localization_language_index_];
-    show_offline_warning_window_ = true;
-    notify("console_password_offline");
-    return true;
-  }
-
-  std::string request_id;
-  {
-    std::lock_guard<std::mutex> lock(password_change_mutex_);
-    if (password_change_pending_) {
-      notify("console_password_pending");
-      return true;
-    }
-    request_id =
-        CreatePasswordChangeRequestId(++next_password_change_request_id_);
-    password_change_pending_ = true;
-    password_change_result_ready_ = false;
-    password_change_succeeded_ = false;
-    password_change_result_uncertain_ = false;
-    password_change_recovery_ = false;
-    password_change_requested_at_ = std::chrono::steady_clock::now();
-    pending_password_change_request_id_ = request_id;
-    pending_local_password_ = password;
-    password_change_error_.clear();
-  }
-
-  const bool self_hosted = config_center_->IsSelfHosted();
-  const std::string server_host =
-      self_hosted ? config_center_->GetSignalServerHost()
-                  : config_center_->GetDefaultServerHost();
-  const int server_port =
-      self_hosted ? config_center_->GetSignalServerPort()
-                  : config_center_->GetDefaultSignalServerPort();
-  const std::string pending_identity = std::string(client_id_) + "@" + password;
-  if (!settings_.StagePendingPasswordChange(
-          pending_identity, self_hosted, server_host, server_port, request_id)) {
-    std::lock_guard<std::mutex> lock(password_change_mutex_);
-    password_change_pending_ = false;
-    pending_password_change_request_id_.clear();
-    pending_local_password_.clear();
-    password_change_error_.clear();
-    offline_warning_text_ = localization::failed[localization_language_index_];
-    show_offline_warning_window_ = true;
-    LOG_ERROR("Could not durably stage password change");
-    notify("console_password_stage_failed");
-    return true;
-  }
-
-  const nlohmann::json request = {{"type", "change_password"},
-                                {"request_id", request_id},
-                                {"new_password", password}};
-  const std::string message = request.dump();
-  if (PeerSendSignalMessage(peer_, message.data(), message.size()) != 0) {
-    {
-      std::lock_guard<std::mutex> lock(password_change_mutex_);
-      password_change_pending_ = false;
-      pending_password_change_request_id_.clear();
-      pending_local_password_.clear();
-      offline_warning_text_ =
-          localization::signal_disconnected[localization_language_index_];
-      show_offline_warning_window_ = true;
-    }
-    if (!settings_.ClearPendingPasswordChange()) {
-      LOG_WARN("Could not clear unsent pending password change");
-    }
-    notify("console_password_send_failed");
-  } else {
-    notify("console_password_submitted");
-  }
-  return true;
-}
-
-void GuiApplication::HandlePasswordChangeResult() {
-  if (managed_host_frontend_ || !IdConnectionsAllowed()) return;
-  bool succeeded = false;
-  bool uncertain = false;
-  std::string error;
-
-  {
-    std::lock_guard<std::mutex> lock(password_change_mutex_);
-    if (password_change_pending_ && !password_change_result_ready_ &&
-        std::chrono::steady_clock::now() - password_change_requested_at_ >=
-            std::chrono::seconds(10)) {
-      password_change_result_ready_ = true;
-      password_change_succeeded_ = false;
-      password_change_result_uncertain_ = true;
-      password_change_error_ = "Server did not respond";
-    }
-
-    if (!password_change_result_ready_) {
-      return;
-    }
-
-    succeeded = password_change_succeeded_;
-    uncertain = password_change_result_uncertain_;
-    error = password_change_error_;
-    password_change_pending_ = false;
-    password_change_result_ready_ = false;
-    password_change_succeeded_ = false;
-    password_change_result_uncertain_ = false;
-    password_change_recovery_ = false;
-    pending_password_change_request_id_.clear();
-    pending_local_password_.clear();
-    password_change_error_.clear();
-  }
-
-  if (!succeeded) {
-#if defined(__linux__) && !defined(__OHOS__)
-    HeadlessConsole::Instance().NotifyKey(
-        uncertain ? "console_password_uncertain" : "console_password_rejected");
-#endif
-    if (uncertain) {
-      LOG_WARN("Password change outcome is unknown; re-authenticating");
-    } else {
-      LOG_WARN("Password change failed");
-      if (!settings_.ClearPendingPasswordChange()) {
-        LOG_WARN("Could not clear rejected pending password change");
-      }
-    }
-    offline_warning_text_ = localization::failed[localization_language_index_];
-    if (!error.empty()) {
-      offline_warning_text_ += ": " + error;
-    }
-    show_offline_warning_window_ = true;
-    if (uncertain && peer_) {
-      CloseConnectionPeer();
-    }
-    return;
-  }
-
-  if (!settings_.PromotePendingPasswordChange()) {
-    // The pending credential was persisted before the request was sent, so it
-    // remains sufficient for recovery even when promotion cannot be written.
-    LOG_WARN("Password changed on server; pending recovery record retained");
-  }
-
-  LOG_INFO("Password changed successfully");
-#if defined(__linux__) && !defined(__OHOS__)
-  HeadlessConsole::Instance().NotifyKey("console_password_confirmed");
-#endif
-  if (peer_) {
-    CloseConnectionPeer();
-  }
-}
-
-void GuiApplication::HandleCredentialRecovery() {
-  if (managed_host_frontend_ || !IdConnectionsAllowed()) return;
-  CredentialRecoveryAction action;
-  {
-    std::lock_guard<std::mutex> lock(password_change_mutex_);
-    action = std::exchange(credential_recovery_action_, CredentialRecoveryAction::Idle);
-    if (action == CredentialRecoveryAction::RetryActive) {
-      credential_recovery_attempt_pending_ = false;
-    }
-  }
-
-  if (action == CredentialRecoveryAction::ResumePending) {
-    // Key authentication proves device ownership, not which password committed.
-    // Replay the durable request and promote only its successful server reply.
-    const bool self_hosted = config_center_->IsSelfHosted();
-    std::string request_id;
-    const auto identity = settings_.PendingPasswordChangeIdentity(self_hosted,
-        self_hosted ? config_center_->GetSignalServerHost() : config_center_->GetDefaultServerHost(),
-        self_hosted ? config_center_->GetSignalServerPort() : config_center_->GetDefaultSignalServerPort(),
-        &request_id);
-    const auto at = identity.find('@');
-    if (!peer_ || !signal_connected_ || at == std::string::npos || request_id.empty() ||
-        identity.substr(0, at) != client_id_) return;
-    const auto password = identity.substr(at + 1);
-    {
-      std::lock_guard lock(password_change_mutex_);
-      if (password_change_pending_) return;
-      password_change_pending_ = true;
-      password_change_result_ready_ = false;
-      password_change_succeeded_ = false;
-      password_change_result_uncertain_ = false;
-      password_change_recovery_ = true;
-      password_change_requested_at_ = std::chrono::steady_clock::now();
-      pending_password_change_request_id_ = request_id;
-      pending_local_password_ = password;
-      password_change_error_.clear();
-    }
-    const auto message = nlohmann::json{{"type", "change_password"},
-        {"request_id", request_id}, {"new_password", password}}.dump();
-    if (PeerSendSignalMessage(peer_, message.data(), message.size()) != 0) {
-      std::lock_guard lock(password_change_mutex_);
-      password_change_result_ready_ = true;
-      password_change_result_uncertain_ = true;
-      password_change_error_ = "Password recovery connection unavailable";
-    }
-    return;
-  }
-
-  if (action == CredentialRecoveryAction::RetryActive) {
-    LOG_INFO("Pending credential was not accepted; retrying active credential");
-    if (peer_) {
-      CloseConnectionPeer();
-    }
-    return;
-  }
-
-  if (action == CredentialRecoveryAction::PromotePending) {
-#if defined(__linux__) && !defined(__OHOS__)
-    HeadlessConsole::Instance().NotifyKey("console_password_recovered");
-#endif
-    if (!settings_.PromotePendingPasswordChange()) {
-      LOG_WARN("Recovered credential is active but promotion remains pending");
-    } else {
-      LOG_INFO("Recovered password change with pending credential");
-    }
-  } else if (action == CredentialRecoveryAction::ClearPending) {
-#if defined(__linux__) && !defined(__OHOS__)
-    HeadlessConsole::Instance().NotifyKey("console_password_retained");
-#endif
-    if (!settings_.ClearPendingPasswordChange()) {
-      LOG_WARN("Active credential recovered but pending record could not be "
-               "cleared");
-    } else {
-      LOG_INFO("Password change was not committed; retained active credential");
-    }
-  } else {
-    return;
-  }
-
-  std::lock_guard<std::mutex> lock(password_change_mutex_);
-  credential_recovery_in_progress_ = false;
-  credential_recovery_attempt_pending_ = false;
-}
-
 void GuiApplication::UpdateLocalization() {
   const int language =
       localization::detail::ClampLanguageIndex(localization_language_index_);
@@ -3863,70 +3481,10 @@ void GuiApplication::UpdateLocalization() {
   ui_->localized_language = language;
 }
 
-void GuiApplication::SyncAnnouncements() {
-  if (IdConnectionsAllowed() && signal_connected_) {
-    announcements_.Configure(params_.signal_server_ip,
-                             params_.signal_server_port, client_id_);
-  }
-  const auto request = announcements_.TakePendingRequest();
-  if (!request.is_null()) {
-    const auto payload = request.dump();
-    if (!IdConnectionsAllowed() || !peer_ ||
-        PeerSendSignalMessage(peer_, payload.data(), payload.size()) != 0)
-      announcements_.Failed(request["request_id"]);
-  }
-  if (ui_->announcement_version == announcements_.Version()) return;
-  const auto state = announcements_.Get();
-  ui_->announcement_version = state.version;
-  for (const auto& main : {ui_->main, ui_->wall}) {
-    main->set_announcement_unread(state.unread);
-    main->set_announcement_total(state.total);
-    main->set_announcement_loading(state.loading);
-    main->set_announcement_failed(state.failed);
-    main->set_announcement_read_save_failed(state.read_save_failed);
-    main->set_announcement_delete_failed(state.delete_failed);
-    main->set_announcement_loaded(state.loaded);
-    std::vector<ui::AnnouncementItem> rows;
-    bool selected_found = false;
-    for (const auto& item : state.items) {
-      ui::AnnouncementItem row;
-      const auto id = std::to_string(item["id"].get<int64_t>());
-      const auto revision = std::to_string(item["revision"].get<int64_t>());
-      row.id = UiText(id);
-      row.revision = UiText(revision);
-      row.title = UiText(item["title"].get<std::string>());
-      row.date = LocalDateTime(item["updated_at"].get<int64_t>());
-      row.read = item["read"].get<bool>();
-      if (id == ui_->announcement_selected_id &&
-          revision == ui_->announcement_selected_revision) {
-        selected_found = true;
-        main->set_announcement_selected_id(row.id);
-        main->set_announcement_selected_revision(row.revision);
-        main->set_announcement_selected_title(row.title);
-        main->set_announcement_selected_body(
-            announcement_text::Format(item["body"].get<std::string>()));
-        main->set_announcement_selected_date(row.date);
-        main->set_announcement_selected_read(row.read);
-      }
-      rows.push_back(std::move(row));
-    }
-    if (!selected_found) {
-      ui_->announcement_selected_id.clear();
-      main->set_announcement_selected_id("");
-      main->set_announcement_selected_revision("");
-      main->set_announcement_selected_body(slint::StyledText{});
-    }
-    main->set_announcements(
-        std::make_shared<slint::VectorModel<ui::AnnouncementItem>>(
-            std::move(rows)));
-  }
-}
-
 void GuiApplication::SyncMainWindow() {
   if (!ui_) {
     return;
   }
-  SyncAnnouncements();
 #if _WIN32
   ConfigureWindowsWindowIcons(ui_->main->window().win32_hwnd());
 #endif
@@ -3949,26 +3507,6 @@ void GuiApplication::SyncMainWindow() {
     ui_->main->invoke_reset_remote_id();
     re_enter_remote_id_ = false;
   }
-  ui_->main->set_local_id(UiText(FormatPeerId(client_id_)));
-  ui_->main->set_local_password(password_saved_);
-  ui_->main->set_password_visible(show_password_);
-  {
-    std::lock_guard<std::mutex> lock(password_change_mutex_);
-    ui_->main->set_password_change_pending(password_change_pending_);
-  }
-  SyncIpOnlyPolicyUi();
-  const bool signal_online = IdConnectionsAllowed() && signal_connected_.load();
-#ifdef _WIN32
-  auto host_presence = ui::HostPresence::Unused;
-  if (managed_host_frontend_) {
-    const auto online = local_host_ && local_host_->Connected() && local_host_status_.values.contains("online")
-        ? std::optional<bool>(signal_online) : service_host_online_;
-    host_presence = !online ? ui::HostPresence::Checking
-                            : *online ? ui::HostPresence::Online : ui::HostPresence::Offline;
-  }
-#endif
-  const bool identity_rejected = CanRegisterDevice();
-  const bool signal_reconnecting = signal_connection_indicator_.Update(signal_online);
   for (const auto& main : {ui_->main, ui_->wall}) {
 #if defined(__OHOS__)
     // Only the operating system owns this setting. Never bind it to the local
@@ -3981,36 +3519,7 @@ void GuiApplication::SyncMainWindow() {
       case HarmonyAutostartStatus::failed: main->set_autostart_status(ui::AutostartStatus::Failed); break;
     }
 #endif
-#ifdef _WIN32
-    main->set_host_presence(host_presence);
-#endif
-    main->set_signal_connected(signal_online);
-    main->set_identity_rejected(identity_rejected);
-    main->set_signal_reconnecting(signal_reconnecting);
-    main->set_signal_tls_error(signal_status_ ==
-                                    MiniRtcSignalStatus::MiniRtcSignalTlsCertError);
-    main->set_update_available(update_available_);
-    switch (update_checker_->status()) {
-      case UpdateChecker::Status::Idle:
-        main->set_update_check_status(ui::UpdateCheckStatus::Idle);
-        break;
-      case UpdateChecker::Status::Checking:
-        main->set_update_check_status(ui::UpdateCheckStatus::Checking);
-        break;
-      case UpdateChecker::Status::UpToDate:
-        main->set_update_check_status(ui::UpdateCheckStatus::UpToDate);
-        break;
-      case UpdateChecker::Status::Available:
-        main->set_update_check_status(ui::UpdateCheckStatus::Available);
-        break;
-      case UpdateChecker::Status::Failed:
-        main->set_update_check_status(ui::UpdateCheckStatus::Failed);
-        break;
-    }
     main->set_current_version(CROSSDESK_VERSION);
-    main->set_latest_version(UiText(latest_version_));
-    main->set_release_name(UiText(release_name_));
-    main->set_release_date(UiText(release_date_));
     main->set_settings_session_active(HasActiveSession());
   }
   if (show_offline_warning_window_) {
@@ -4026,10 +3535,9 @@ void GuiApplication::SyncMainWindow() {
   std::vector<slint::SharedString> recent_groups{
       tr_group("全部设备"),
       tr_group("未分组")};
-  const bool lan_mode = ui_->main->get_lan_mode();
   const bool incoming = ui_->main->get_recent_incoming();
   int recent_group_index = 0;
-  if (!lan_mode && ui_->recent_group_filter) {
+  if (!incoming && ui_->recent_group_filter) {
     if (ui_->recent_group_filter->empty()) recent_group_index = 1;
     else {
       const auto found = std::find(ui_->gallery.groups.begin(),
@@ -4088,14 +3596,14 @@ void GuiApplication::SyncMainWindow() {
   }
   const auto matches_view = [&](const Thumbnail::RecentConnection& connection) {
     const bool is_lan = connection.incoming_lan || !connection.lan.address.empty();
-    return lan_mode == is_lan && incoming == !connection.controller_id.empty() &&
-           (incoming || lan_mode ||
+    return is_lan && incoming == !connection.controller_id.empty() &&
+           (incoming ||
             ui_->gallery.MatchesGroup(connection.remote_id, ui_->recent_group_filter));
   };
   std::ostringstream signature_builder;
   signature_builder << save_previews << '\n'
                     << preview_size.width << ':' << preview_size.height << '\n'
-                    << lan_mode << ':' << incoming << '\n'
+                    << incoming << '\n'
                     << bool(ui_->recent_group_filter) << '\0'
                     << ui_->recent_group_filter.value_or("") << '\n';
   for (const auto& [key, connection] : recent_connections_) {
@@ -4110,8 +3618,7 @@ void GuiApplication::SyncMainWindow() {
       continue;
     }
     signature_builder << group_labels[connection.remote_id] << '\0'
-                      << device_presence_cache_.IsOnline(connection.remote_id)
-                      << '\0' << is_connected(connection.remote_id)
+                      << is_connected(connection.remote_id)
                       << '\n';
   }
   const std::string signature = signature_builder.str();
@@ -4131,7 +3638,7 @@ void GuiApplication::SyncMainWindow() {
     item.host_name = UiText(connection.remote_host_name);
     item.display_name = UiText(settings_.RecentConnectionDisplayName(connection));
     item.platform = UiText(HostPlatformName(connection.platform));
-    item.lan = lan_mode;
+    item.lan = true;
     item.incoming = incoming;
     if (incoming) {
       item.source = UiText(connection.controller_id);
@@ -4140,12 +3647,10 @@ void GuiApplication::SyncMainWindow() {
       continue;
     }
     item.group_names = UiText(group_labels[connection.remote_id]);
-    if (item.lan)
-      item.endpoint = UiText(lan::FormatEndpoint(connection.lan.address,
-                                                 connection.lan.port));
-    item.online =
-        !item.lan && device_presence_cache_.IsOnline(connection.remote_id);
+    item.endpoint = UiText(lan::FormatEndpoint(connection.lan.address,
+                                               connection.lan.port));
     item.connected = is_connected(connection.remote_id);
+    item.online = item.connected;
     if (save_previews && !connection.image_path.empty()) {
       const auto path = connection.image_path.string();
       auto cached = ui_->recent_preview_images.find(path);
@@ -4505,7 +4010,7 @@ void GuiApplication::InitializeStreamWindow(StreamView& view) {
         view.endpoint_window_number = std::max(view.endpoint_window_number,
                                                other.endpoint_window_number + 1);
   } else {
-    view.endpoint = FormatPeerId(view.session->remote_id_.c_str());
+    view.endpoint = view.session->remote_id_;
   }
 #if defined(__linux__) && !defined(__OHOS__)
   stream->window().set_xdg_app_id("crossdesk-remote-control");
@@ -4577,20 +4082,11 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
   }
   view.was_visible = visible;
   const MiniRtcConnectionStatus status = props->connection_status_.load();
-  bool remote_update_available = false;
   HostPlatform remote_platform = HostPlatform::Unknown;
   if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
     std::lock_guard lock(props->remote_version_mutex_);
     remote_platform = props->remote_platform_;
-    // Wait for host_info: a version still in transit is not a legacy peer.
-    if (props->remote_host_info_received_ && !props->remote_update_dismissed_) {
-      remote_update_available = props->remote_app_version_.empty() ||
-          (update_checker_->latest() &&
-           AvailableAppUpdate(props->remote_app_version_,
-                              *update_checker_->latest()).has_value());
-    }
   }
-  stream->set_remote_update_visible(remote_update_available);
 #ifndef __OHOS__
   const bool game_mouse_available = visible && props->relative_mouse_supported_ &&
       props->control_mouse_ && !props->view_only_ &&
@@ -5063,7 +4559,8 @@ void GuiApplication::BindTrustedDeviceCallbacks(bool gallery_window) {
     if (action == "edit") return;
     try {
       if (copying) {
-        const auto text = trusted_devices_->PairingInfo(client_id_, GetHostName());
+        const auto text = trusted_devices_->PairingInfo(
+            trusted_devices_->Fingerprint().substr(0, 16), GetHostName());
         if (SDL_SetClipboardText(text.c_str()))
           main->set_trust_copy_notice(message("配对信息已复制。"));
         else set_error("无法访问剪贴板，请重试。");
@@ -5559,174 +5056,19 @@ void GuiApplication::SyncFileTransferNotifications() {
   if (slot == 0) ui_->transfer_display = 0;
 }
 
-bool GuiApplication::ValidateSelfHostedSettingsFromUi(bool gallery_window) {
-  auto& main = ui_->Window(gallery_window);
-  const auto input = std::string(main->get_server_host());
-  MiniRtcSignalServerAddress address{};
-  if (MiniRtcParseSignalServerAddress(input.data(), input.size(), &address) != 0) {
-    main->set_self_host_settings_error(UiText(
-        localization::self_hosted_address_invalid[localization_language_index_]));
-    return false;
-  }
-  const auto port = address.port ? std::optional<int>(address.port) : ParsePort(main->get_server_port());
-  if (!port) {
-    main->set_self_host_settings_error(UiText(
-        localization::self_hosted_port_invalid[localization_language_index_]));
-    return false;
-  }
-  main->set_server_host(UiText(std::string(address.host) + address.target));
-  main->set_server_port(UiText(std::to_string(*port)));
-  main->set_self_host_settings_error("");
-  return true;
-}
-
 bool GuiApplication::SaveSettingsFromUi(bool gallery_window) {
 #if _WIN32
   if (ui_->Window(gallery_window)->get_receive_folder_pending()) return false;
 #endif
-  const auto previous_server = GetSignalServerSettings(*config_center_);
   const bool saved = PersistSettingsFromUi(gallery_window);
-  const bool server_changed = previous_server != GetSignalServerSettings(*config_center_);
-  // Individual settings are committed separately. Even if a later setter
-  // fails, the saved endpoint and preview preference already apply.
-  if (saved || server_changed) ApplySettingsFromConfig(server_changed);
-  else settings_.ApplyPreviewPreference();
   if (saved) {
+    ApplySettingsFromConfig(false);
     ResetSettingsUi(gallery_window);
     ui_->gallery_synced = {};
+  } else {
+    settings_.ApplyPreviewPreference();
   }
   return saved;
-}
-
-void GuiApplication::StopIdConnections() {
-  // Never close or recreate the LAN manager, its sessions, or the local host
-  // IPC proxy. The Windows SYSTEM process closes its own network peer.
-  if (!managed_host_frontend_) CloseConnectionPeer();
-  else announcements_.Reset();
-#ifdef _WIN32
-  local_reconnect_deadline_ = 0;
-  local_reconnect_on_attach_ = false;
-#endif
-  pending_reconnects_.clear();
-  need_to_rejoin_ = false;
-  {
-    std::lock_guard lock(pending_presence_probe_mutex_);
-    pending_presence_probe_ = pending_presence_result_ready_ = pending_presence_online_ = false;
-    pending_presence_remote_id_.clear();
-    pending_presence_password_.clear();
-    pending_presence_remember_password_ = false;
-  }
-  {
-    std::lock_guard lock(password_change_mutex_);
-    // The ID password journal remains on disk for recovery when ID is restored.
-    password_change_pending_ = password_change_result_ready_ = false;
-    credential_recovery_in_progress_ = credential_recovery_attempt_pending_ = false;
-    credential_recovery_action_ = CredentialRecoveryAction::Idle;
-    pending_password_change_request_id_.clear();
-    pending_local_password_.clear();
-  }
-  if (connection_dialog_target_.rfind("lan/", 0) != 0) {
-    connection_dialog_target_.clear();
-    show_connection_status_window_ = false;
-  }
-  RetryFailedIdPeerCloses();
-  // The unattended host owns incoming controllers only.
-  if (!ui_) return;
-  std::vector<std::string> viewers;
-  {
-    std::shared_lock lock(remote_sessions_mutex_);
-    for (const auto& [id, session] : remote_sessions_)
-      if (!session->lan_session_) viewers.push_back(id);
-  }
-  for (const auto& id : viewers) DisconnectSession(id);
-}
-
-bool GuiApplication::CanChangeIpOnlyPolicy() const {
-#if defined(__OHOS__)
-  return false;
-#elif defined(_WIN32)
-  if (managed_host_frontend_)
-    return local_host_ && local_host_->Connected() && host_ip_policy_.Ready();
-  // A separate persistent installation cannot be controlled from a portable
-  // or alternate frontend. Do not claim that a per-user switch stopped it.
-  bool enabled = false;
-  return QueryUnattendedEnabled(enabled) && !enabled &&
-      !SharedHostIdentity::Configured() && !IsSharedIdentityServiceConfigured();
-#elif defined(__linux__)
-  return !HeadlessConsole::Instance().active() && !std::getenv("CROSSDESK_HEADLESS_ACTIVE");
-#else
-  return true;
-#endif
-}
-
-bool GuiApplication::SaveIpOnlyPolicy(bool only) {
-  if (only == config_center_->IsIpDirectOnly()) return true;
-  if (!CanChangeIpOnlyPolicy()) return false;
-#ifdef _WIN32
-  if (managed_host_frontend_) {
-    const auto request = host_ip_policy_.Begin(only);
-    if (!request) return false;
-    if (!SendLocalHostCommand({{"op", "ip_policy"}, {"request", *request}, {"only", only}})) {
-      host_ip_policy_.Reject(*request);
-      return false;
-    }
-    host_ip_policy_deadline_ = GetTickCount64() + 15000;
-    return true;
-  }
-#endif
-  if (config_center_->SetIpDirectOnly(only) != 0) return false;
-  if (only) StopIdConnections();
-  return true;
-}
-
-void GuiApplication::SyncIpOnlyPolicyUi() {
-  const bool id_blocked = !IdConnectionsAllowed();
-  bool confirmed_only = IdConnectionsStopped();
-  bool cleanup_failed = IdPeerCleanupFailed();
-  bool host_unconfirmed = false;
-#ifdef _WIN32
-  if (managed_host_frontend_) {
-    const bool attached = local_host_ && local_host_->Connected();
-    confirmed_only &= attached && host_ip_policy_.ConfirmedOnly();
-    host_unconfirmed = id_blocked && (!attached || !host_ip_policy_.HasReport());
-    cleanup_failed |= attached && local_host_status_.values.value("ip_cleanup_failed", false);
-  } else if (id_blocked) {
-    // The existence of an independently configured host is not evidence it
-    // applied this profile's policy (e.g. when launching a portable copy).
-    const auto now = GetTickCount64();
-    if (now >= next_ip_only_conflict_check_) {
-      ip_only_conflict_ = !CanChangeIpOnlyPolicy();
-      next_ip_only_conflict_check_ = now + 2000;
-    }
-    host_unconfirmed = ip_only_conflict_;
-    confirmed_only &= !host_unconfirmed;
-  }
-#endif
-  auto& main = ui_->main;
-  if (main->get_id_connections_blocked() != id_blocked) {
-    main->set_id_connections_blocked(id_blocked);
-    main->invoke_set_connection_mode(id_blocked || config_center_->GetConnectionMode() ==
-                                                    ConfigCenter::CONNECTION_MODE::DIRECT_IP);
-  }
-  ui_->wall->set_id_connections_blocked(id_blocked);
-  for (const auto& window : {ui_->main, ui_->wall}) {
-    const bool saved = config_center_->IsIpDirectOnly();
-    if (saved != window->get_ip_only_saved()) {
-      // A reply can arrive after settings were reopened or in the other
-      // window. Never turn a stale draft into an implicit restore-ID action.
-      window->set_ip_only_saved(saved);
-      window->set_ip_only_draft(saved);
-    }
-#ifdef _WIN32
-    if (managed_host_frontend_)
-      window->set_can_change_ip_only(CanChangeIpOnlyPolicy());
-#endif
-    window->set_ip_only_status(id_blocked ? UiText((cleanup_failed
-        ? localization::ip_only_apply_failed : confirmed_only
-        ? localization::ip_only_active : host_unconfirmed
-        ? localization::ip_only_host_unconfirmed : localization::ip_only_applying)
-            [localization_language_index_]) : slint::SharedString{});
-  }
 }
 
 bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
@@ -5734,45 +5076,13 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   // A later setter can fail after earlier values were persisted. Reconcile
   // with the host on the next status even when no config request was sent.
   if (managed_host_frontend_)
-    local_host_status_.config_dirty = local_host_status_.identity_dirty = true;
+    local_host_status_.config_dirty = true;
 #endif
-  const bool previous_ip_enabled = config_center_->IsIpDirectEnabled();
-  const auto previous_connection_mode = config_center_->GetConnectionMode();
   auto& main = ui_->Window(gallery_window);
   main->set_settings_save_error("");
-  const bool ip_only = main->get_ip_only_draft();
-  const bool saved_ip_only = config_center_->IsIpDirectOnly();
-  const bool change_ip_only = ip_only != saved_ip_only;
-  if (change_ip_only && !CanChangeIpOnlyPolicy()) {
-    main->set_settings_save_error(UiText(localization::ip_only_unavailable[localization_language_index_]));
-    return false;
-  }
-  if (ip_only && !main->get_ip_direct_enabled_draft()) {
-    main->set_settings_save_error(UiText(localization::ip_only_requires_ip[localization_language_index_]));
-    return false;
-  }
-  if (change_ip_only && ((saved_ip_only && !main->get_ip_direct_enabled_draft()) ||
-                        main->get_autostart_enabled() != config_center_->IsEnableAutostart())) {
-    main->set_settings_save_error(UiText(localization::ip_only_save_separately[localization_language_index_]));
-    return false;
-  }
   if (main->get_trusted_devices_only() && !trusted_devices_) {
     main->set_settings_save_error(UiText(localization::Literal(
         "无法读取设备身份或可信列表，请修复后再启用。", localization_language_index_)));
-    return false;
-  }
-  const bool has_endpoint = main->get_self_hosted_enabled() ||
-      !std::string(main->get_server_host()).empty() ||
-      !std::string(main->get_server_port()).empty();
-  if (has_endpoint && !ValidateSelfHostedSettingsFromUi(gallery_window)) {
-    main->set_settings_tab(0);
-    main->set_self_host_settings_open(true);
-    return false;
-  }
-  if (change_ip_only && (main->get_self_hosted_enabled() != config_center_->IsSelfHosted() ||
-      (has_endpoint && (std::string(main->get_server_host()) != config_center_->GetSignalServerHost() ||
-                       *ParsePort(main->get_server_port()) != config_center_->GetSignalServerPort())))) {
-    main->set_settings_save_error(UiText(localization::ip_only_save_separately[localization_language_index_]));
     return false;
   }
   const auto wall_settings = gallery::StreamSettings::FromIndices(
@@ -5793,24 +5103,6 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
     main->set_gallery_settings_error(UiText(
         localization::Literal("保存失败，请重试", localization_language_index_)));
     main->set_settings_tab(1);
-    return false;
-  }
-  if ((has_endpoint && config_center_->SetServerEndpoint(
-          std::string(main->get_server_host()), *ParsePort(main->get_server_port())) != 0) ||
-      config_center_->SetSelfHosted(main->get_self_hosted_enabled()) != 0) {
-    if (wall_changed && !previous_wall.Save(shared_wall_path))
-      LOG_ERROR("Failed to restore DeskHub settings after common save failure");
-    main->set_self_host_settings_error(UiText(
-        localization::self_hosted_save_failed[localization_language_index_]));
-    main->set_settings_tab(0);
-    main->set_self_host_settings_open(true);
-    return false;
-  }
-  if (config_center_->SetIpDirectEnabled(main->get_ip_direct_enabled_draft()) != 0) {
-    if (wall_changed && !previous_wall.Save(shared_wall_path))
-      LOG_ERROR("Failed to restore DeskHub settings after IP direct save failure");
-    main->set_settings_save_error(UiText(
-        localization::Literal("无法保存 IP 连接设置，请重试。", localization_language_index_)));
     return false;
   }
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
@@ -5875,7 +5167,18 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   }
   try {
     const bool listen_all = main->get_lan_listen_all_draft();
-    if (LanAvailable() && main->get_ip_direct_enabled_draft()) {
+#ifdef _WIN32
+    if (managed_host_frontend_) {
+      if (listen_all != local_host_status_.values.value("lan_listen_all", true)) {
+        if (!SendLocalHostCommand({{"op", "lan_listen_all"},
+                                   {"request", ++pending_lan_op_request_},
+                                   {"enabled", listen_all}})) {
+          throw std::runtime_error("Busy");
+        }
+      }
+    } else
+#endif
+    if (LanAvailable()) {
       lan_->SetListenAll(listen_all);
     } else if (lan_) {
       // Persist the preference without rebinding a disabled/stopping listener.
@@ -5889,10 +5192,6 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
         identity.SaveListenerMode(listen_all, {});
     }
   } catch (const std::exception& error) {
-    if (config_center_->IsIpDirectEnabled() != previous_ip_enabled &&
-        (config_center_->SetIpDirectEnabled(previous_ip_enabled) != 0 ||
-         config_center_->SetConnectionMode(previous_connection_mode) != 0))
-      LOG_ERROR("Failed to restore IP availability after listener settings failure");
     if (wall_changed && !previous_wall.Save(shared_wall_path))
       LOG_ERROR("Failed to restore DeskHub settings after listener settings failure");
     main->set_settings_tab(0);
@@ -5904,7 +5203,6 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
       std::clamp(main->get_language_index(), 0, localization::kSystemLanguage);
   video_encode_format_button_value_ = std::clamp(
       main->get_codec_index(), 0, static_cast<int>(ConfigCenter::VIDEO_ENCODE_FORMAT::AV1));
-  enable_self_hosted_ = main->get_self_hosted_enabled();
 #if !defined(__OHOS__)
   enable_autostart_ = main->get_autostart_enabled();
 #endif
@@ -5922,8 +5220,6 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
         localization::Literal("保存失败，请重试", localization_language_index_)));
     return false;
   }
-  config_center_->SetForceRelay(main->get_force_relay_enabled());
-  main->set_force_relay_enabled(config_center_->IsForceRelay());
 #if !defined(__OHOS__)
   bool identity_ready = true;
 #ifdef _WIN32
@@ -5992,10 +5288,6 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
         "保存失败，请重试", localization_language_index_)));
     return false;
   }
-  if (change_ip_only && !SaveIpOnlyPolicy(ip_only)) {
-    main->set_settings_save_error(UiText(localization::ip_only_save_failed[localization_language_index_]));
-    return false;
-  }
   return true;
 }
 
@@ -6010,68 +5302,20 @@ void GuiApplication::LoadHistoryWorkspace() {
 }
 
 void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
-  const bool changed_history = settings_.SelectHistoryServer();
+  (void)reconnect;
+  settings_.InitializeHistory();
   settings_.ApplyPreviewPreference();
-  if (changed_history) {
-    if (ui_) ReleaseControl();
-    CloseAllRemoteSessions();
-    ReloadRecentConnections();
-    device_presence_cache_.SetSignalConnected(false);
-    gallery_presence_ids_.clear();
-    {
-      std::lock_guard lock(pending_presence_probe_mutex_);
-      pending_presence_probe_ = false;
-      pending_presence_result_ready_ = false;
-      pending_presence_remote_id_.clear();
-      pending_presence_password_.clear();
-      pending_presence_remember_password_ = false;
-    }
-    connection_dialog_target_.clear();
-    show_connection_status_window_ = false;
-    if (ui_) {
-      ui_->recent_group_filter.reset();
-      ui_->recent_preview_images.clear();
-      ui_->recent_model_signature.clear();
-      ui_->recent_model->set_vector({});
-      ui_->gallery_previews.clear();
-      ui_->gallery_pending_previews.clear();
-      ui_->gallery_ids.clear();
-      ui_->gallery_focus.clear();
-      ui_->gallery_auth_id.clear();
-      ui_->gallery_requested_auth.clear();
-      ui_->batch_operations.clear();
-      ui_->gallery_hidden_active_ids.clear();
-      ui_->gallery_recent_model->set_vector({});
-      ui_->gallery_network_model->set_vector({});
-      ui_->gallery_model->set_vector({});
-      ui_->gallery_selected_model->set_vector({});
-      ui_->wall->set_gallery_group_index(0);
-      ui_->wall->invoke_reset_gallery_transient();
-      for (const auto& window : {ui_->main, ui_->wall})
-        window->invoke_reset_history_view();
-      LoadHistoryWorkspace();
-      ui_->gallery_synced = {};
-      SyncMainWindow();
-    }
-  }
   language_button_value_ = static_cast<int>(config_center_->GetLanguage());
   localization_language_index_ = localization::detail::ClampLanguageIndex(language_button_value_);
   localization_language_ = config_center_->GetLanguage();
   video_encode_format_button_value_ = static_cast<int>(config_center_->GetVideoEncodeFormat());
-  enable_self_hosted_ = config_center_->IsSelfHosted();
   enable_autostart_ = config_center_->IsEnableAutostart();
   enable_daemon_ = config_center_->IsEnableDaemon();
   SyncPrivacyScreenSettings();
   const auto path = config_center_->GetFileTransferSavePath();
   std::snprintf(file_transfer_save_path_buf_, sizeof(file_transfer_save_path_buf_), "%s", path.c_str());
-  const auto host = config_center_->GetSignalServerHost();
-  std::snprintf(signal_server_ip_self_, sizeof(signal_server_ip_self_), "%s", host.c_str());
-  const int port = config_center_->GetSignalServerPort();
-  const auto port_text = port > 0 ? std::to_string(port) : std::string{};
-  std::snprintf(signal_server_port_self_, sizeof(signal_server_port_self_), "%s", port_text.c_str());
   language_button_value_last_ = language_button_value_;
   video_encode_format_button_value_last_ = video_encode_format_button_value_;
-  enable_self_hosted_last_ = enable_self_hosted_;
   enable_autostart_last_ = enable_autostart_;
   enable_daemon_last_ = enable_daemon_;
   file_transfer_save_path_last_ = path;
@@ -6080,41 +5324,30 @@ void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
 #endif
   if (ui_) {
     ui_->localized_language = -1;
-    for (const auto& window : {ui_->main, ui_->wall})
-      window->set_ip_direct_enabled(config_center_->IsIpDirectEnabled());
     if (!ui_->main->get_settings_open()) ResetSettingsUi();
     if (!ui_->wall->get_settings_open()) ResetSettingsUi(true);
   }
   ApplyLanSettings();
-  if (changed_history) return;
-  if (reconnect && !HasActiveSession()) {
-    // Tick recreates the peer after asynchronous cleanup, using the committed
-    // configuration. Keep the application and its console running throughout.
-    CloseAllRemoteSessions();
-  } else {
-    MiniRtcConnectionParams params{};
-    params.video_codec = config_center_->GetPreferredVideoCodec();
-    params.hardware_acceleration = true;
-    params.turn_mode = static_cast<MiniRtcTurnMode>(config_center_->GetTurnMode());
-    params.desktop_encoding_mode = config_center_->GetDesktopEncodingMode();
-    if (params.video_codec != preferred_video_codec_ || params.turn_mode != params_.turn_mode ||
-        params.desktop_encoding_mode != params_.desktop_encoding_mode) {
-      // Keep the outgoing peer template in sync with the listener.
-      if (!peer_ || PeerUpdateConnectionParams(peer_, params) == 0) {
-        preferred_video_codec_ = params.video_codec;
-        params_.turn_mode = params.turn_mode;
-        params_.desktop_encoding_mode = params.desktop_encoding_mode;
-      } else {
-        LOG_ERROR("Failed to apply connection settings without reconnecting");
-      }
+  MiniRtcConnectionParams params{};
+  params.video_codec = config_center_->GetPreferredVideoCodec();
+  params.hardware_acceleration = true;
+  params.turn_mode = MiniRtcTurnMode::MiniRtcTurnDisabled;
+  params.desktop_encoding_mode = config_center_->GetDesktopEncodingMode();
+  if (params.video_codec != preferred_video_codec_ ||
+      params.desktop_encoding_mode != desktop_encoding_mode_) {
+    if (!peer_ || PeerUpdateConnectionParams(peer_, params) == 0) {
+      preferred_video_codec_ = params.video_codec;
+      desktop_encoding_mode_ = params.desktop_encoding_mode;
+    } else {
+      LOG_ERROR("Failed to apply connection settings without reconnecting");
     }
   }
 }
 
 void GuiApplication::ConnectFromUi(const std::string& input) {
   ui_->gallery_auth_id.clear();
+  if (!LanAvailable()) return;
   if (input.rfind("lan-", 0) == 0) {
-    if (!LanAvailable()) return;
     if (auto existing = FindRemoteSession(input);
         existing && existing->connection_established_) {
       ShowStreamWindow(existing);
@@ -6128,31 +5361,7 @@ void GuiApplication::ConnectFromUi(const std::string& input) {
       }
     return;
   }
-  if (!IdConnectionsAllowed()) {
-    ui_->main->set_connection_input_error(UiText(localization::ip_only_id_disabled[localization_language_index_]));
-    return;
-  }
-  const std::string remote_id = CompactPeerId(input);
-  if (!gallery::Workspace::ValidId(remote_id)) {
-    ui_->main->set_connection_input_error(
-        UiText(localization::Literal("请输入有效的 9 位设备 ID", localization_language_index_)));
-    return;
-  }
-  ui_->main->set_connection_input_error("");
-  if (auto existing = FindRemoteSession(remote_id);
-      existing && !existing->closing_ && existing->connection_established_) {
-    ShowStreamWindow(existing);
-    return;
-  }
-
-  for (const auto& [_, connection] : recent_connections_) {
-    if (connection.remote_id == remote_id) {
-      ConnectTo(remote_id, connection.password.c_str(),
-                connection.remember_password);
-      return;
-    }
-  }
-  ConnectTo(remote_id, "", false);
+  ui_->main->invoke_request_lan_connection(UiText(input), "", false);
 }
 
 void GuiApplication::ShowStreamWindow(const std::shared_ptr<RemoteSession>& session) {
@@ -6226,7 +5435,6 @@ void GuiApplication::DisconnectSession(const std::string& id) {
       operation.password.reset();
     }
   }
-  CancelPendingConnection(remote_id);
   if (ui_->gallery_requested_auth == remote_id)
     ui_->gallery_requested_auth.clear();
   if (ui_->gallery_auth_id == remote_id) {
@@ -6706,7 +5914,6 @@ void GuiApplication::ShowGalleryWindow() {
       RestoreWindowGeometry(true, true);
       ui_->gallery_shown = true;
     }
-    need_to_send_recent_connections_ = true;
     ui_->wall->show();
   }
   window.set_minimized(false);
@@ -6739,27 +5946,18 @@ void GuiApplication::CloseGalleryWindow() {
     std::shared_lock lock(remote_sessions_mutex_);
     for (const auto& [id, _] : remote_sessions_) disconnect_ids.insert(id);
   }
-  for (const auto& [id, _] : pending_reconnects_) disconnect_ids.insert(id);
   for (const auto& operation : ui_->batch_operations)
     disconnect_ids.insert(operation.id);
-  {
-    std::lock_guard lock(pending_presence_probe_mutex_);
-    if (!pending_presence_remote_id_.empty())
-      disconnect_ids.insert(pending_presence_remote_id_);
-  }
   // Reuse explicit disconnect: cancel retries, release input/media resources,
   // and queue peer teardown without waiting for the transport on the UI thread.
   for (const auto& id : disconnect_ids) DisconnectSession(id);
-  need_to_rejoin_ = false;
   ui_->wall->invoke_reset_gallery_transient();
   ui_->wall->set_alias_open(false);
   ui_->wall->set_rename_group_open(false);
   ui_->wall->set_delete_open(false);
   ui_->wall->set_device_group_open(false);
-  ui_->wall->set_self_host_settings_open(false);
   ui_->wall->set_settings_open(false);
   ui_->wall->set_about_open(false);
-  ui_->wall->set_messages_open(false);
   ResetSettingsUi(true);
   ui_->gallery_requested_auth.clear();
   ui_->gallery_auth_id.clear();
@@ -6842,37 +6040,24 @@ void GuiApplication::SaveGalleryWindowState() {
 bool GuiApplication::AddGalleryDevice(const std::string& input,
                                       const std::string& password,
                                       const std::string& group,
-                                      bool remember_password, bool direct) {
+                                      bool remember_password) {
   const auto error = [this](const char* zh) {
     ui_->wall->set_gallery_notice(UiText(
         localization::Literal(zh, localization_language_index_).c_str()));
     return false;
   };
   auto updated = ui_->gallery;
+  if (!LanAvailable()) return error("IP 连接未就绪");
   std::string id;
-  if (direct) {
-    if (!LanAvailable()) return error("IP 连接未就绪");
-    try {
-      id = updated.RegisterLanEndpoint(Trim(input));
-    } catch (const std::exception& e) {
-      ui_->wall->set_gallery_notice(
-          ui_->wall->global<ui::LanStrings>().invoke_error_message(UiText(e.what())));
-      return false;
-    }
-    if (!lan::ValidPassword(password))
-      return error("访问密码必须为 6 位英文字母或数字，区分大小写。");
-  } else {
-    id = gallery::Workspace::NormalizeId(input);
-    if (!gallery::Workspace::ValidId(id))
-      return error("请输入有效的 9 位设备 ID");
-    if (password.empty() || password.size() > 6 ||
-        password.find_first_not_of(
-            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") !=
-            std::string::npos)
-      return error("请输入 1–6 位英文字母或数字密码");
-    if (!signal_connected_ && !DetachedHostFrontend())
-      return error("尚未连接服务器，请稍后重试");
+  try {
+    id = updated.RegisterLanEndpoint(Trim(input));
+  } catch (const std::exception& e) {
+    ui_->wall->set_gallery_notice(
+        ui_->wall->global<ui::LanStrings>().invoke_error_message(UiText(e.what())));
+    return false;
   }
+  if (!lan::ValidPassword(password))
+    return error("访问密码必须为 6 位英文字母或数字，区分大小写。");
   using State = SlintUi::BatchOperation::State;
   for (const auto& operation : ui_->batch_operations)
     if (operation.id == id && operation.action == "connect" &&
@@ -6902,7 +6087,6 @@ bool GuiApplication::AddGalleryDevice(const std::string& input,
   operation.password = password;
   operation.remember_password = remember_password;
   ui_->batch_operations.push_back(std::move(operation));
-  if (!direct) ui_->gallery_requested_auth = id;
   ui_->gallery_focus.clear();
   ui_->wall->set_gallery_group_index(0);
   const auto ids = ui_->gallery.Ids();
@@ -7172,7 +6356,6 @@ void GuiApplication::GalleryAction(const std::string& action,
   };
   if (action == "recent-open") {
     ReleaseControl();
-    need_to_send_recent_connections_ = true;
     ui_->wall->set_gallery_notice("");
     const int group_index = ui_->wall->get_gallery_group_index();
     ui_->wall->set_gallery_import_group(UiText(
@@ -7182,16 +6365,15 @@ void GuiApplication::GalleryAction(const std::string& action,
     std::set<std::string> seen;
     int available = 0;
     for (const auto& [_, recent] : recent_connections_) {
-      if (!recent.controller_id.empty()) continue;
-      const bool direct = !recent.lan.address.empty();
-      const auto id = direct ? Thumbnail::LanRecordId(recent.lan.address, recent.lan.port)
-                             : recent.remote_id;
+      if (!recent.controller_id.empty() || recent.lan.address.empty()) continue;
+      const auto id = Thumbnail::LanRecordId(recent.lan.address, recent.lan.port);
       if (!gallery::Workspace::ValidMemberId(id) || !seen.insert(id).second) continue;
       ui::GalleryRecentDevice device{};
       device.id = UiText(id);
-      if (direct) device.endpoint = UiText(lan::FormatEndpoint(recent.lan.address, recent.lan.port));
+      device.endpoint = UiText(lan::FormatEndpoint(recent.lan.address, recent.lan.port));
       device.name = UiText(settings_.RecentConnectionDisplayName(recent));
-      device.online = !direct && device_presence_cache_.IsOnline(id);
+      const auto props = FindRemoteSession(id);
+      device.online = props && props->connection_status_ == MiniRtcConnectionConnected && !props->closing_;
       device.added = wall.Contains(id);
       device.selected = device.added;
       if (!device.added) ++available;
@@ -7327,7 +6509,7 @@ void GuiApplication::GalleryAction(const std::string& action,
       SyncGallery();
       return;
     }
-    if (action == "connect" && gallery::Workspace::ValidId(value))
+    if (action == "connect" && gallery::Workspace::ValidMemberId(value))
       ui_->gallery_requested_auth = value;
     ReleaseControl();
     if (action == "disconnect") {
@@ -7657,23 +6839,14 @@ void GuiApplication::SyncGallery() {
       (visible ? 16ms : 200ms))
     return;
   ui_->gallery_synced = now;
-  // Track every group, including devices that have never connected, without
-  // replacing the recent-device subscription or starting an interactive probe.
-  auto presence_ids = ui_->gallery.Ids();
-  std::erase_if(presence_ids, [](const auto& id) { return !gallery::Workspace::ValidId(id); });
-  if (gallery_presence_ids_ != presence_ids) {
-    gallery_presence_ids_ = presence_ids;
-    need_to_send_recent_connections_ = true;
-  }
   if (ui_->wall->get_gallery_importing()) {
-    // Keep the picker selection and ordering stable when presence changes.
+    // Keep the picker selection and ordering stable when connection state changes.
     int available = 0, selected = 0;
     for (size_t i = 0; i < ui_->gallery_recent_model->row_count(); ++i) {
       auto device = *ui_->gallery_recent_model->row_data(i);
       const auto props = device.endpoint.empty() ? nullptr : FindRemoteSession(std::string(device.id));
-      const bool online = device.endpoint.empty()
-          ? device_presence_cache_.IsOnline(std::string(device.id))
-          : props && props->connection_status_ == MiniRtcConnectionConnected && !props->closing_;
+      const bool online =
+          props && props->connection_status_ == MiniRtcConnectionConnected && !props->closing_;
       const bool added = ui_->gallery.Contains(std::string(device.id));
       if (device.online != online || device.added != added) {
         device.online = online;
@@ -7737,8 +6910,7 @@ void GuiApplication::SyncGallery() {
         continue;
       ui::GalleryNetworkDevice device{};
       device.name = UiText(name(props->DeviceRecordId()));
-      device.id = UiText(props->lan_session_ ? endpoint(props->DeviceRecordId(), props)
-                                             : FormatPeerId(id.c_str()));
+      device.id = UiText(endpoint(props->DeviceRecordId(), props));
       const auto mode = props->lan_session_ ? MiniRtcTraversalP2P : props->traversal_mode_.load();
       device.mode = UiText(mode == MiniRtcTraversalMode::MiniRtcTraversalP2P
           ? tr("直连")
@@ -7803,17 +6975,6 @@ void GuiApplication::SyncGallery() {
   std::string next_lan_endpoint, next_lan_password;
   bool remember_lan_password = false;
   for (auto& operation : ui_->batch_operations) {
-    if (!IdConnectionsAllowed() && operation.action == "connect" &&
-        !Thumbnail::IsLanRecordId(operation.id) && operation.state != OperationState::Finished) {
-      if (config_center_->IsIpDirectOnly()) {
-        operation.state = OperationState::Finished;
-        operation.password.reset();
-        ui_->wall->set_gallery_notice(UiText(localization::ip_only_id_disabled[localization_language_index_]));
-        continue;
-      }
-      // Keep queued requests intact until the host accepts or rejects the change.
-      if (operation.state == OperationState::Queued) continue;
-    }
     if (operation.state == OperationState::Queued && running < 4) {
       if (operation.action == "connect" && Thumbnail::IsLanRecordId(operation.id)) {
         if (const auto active = FindRemoteSession(operation.id)) {
@@ -7838,54 +6999,16 @@ void GuiApplication::SyncGallery() {
         operation.state = OperationState::Finished;
         continue;
       }
-      if (operation.action == "connect" &&
-          session_cleanup_tasks_.count(operation.id))
+      if (operation.action == "connect") {
+        operation.state = OperationState::Finished;
         continue;
+      }
       operation.started = now;
       operation.state = OperationState::Running;
       ++running;
       auto props = FindRemoteSession(operation.id);
-      if (operation.action == "connect") {
-        if (props && !props->closing_) {
-          // A wall connect can reuse an already connected/connecting peer.
-          props->wall_managed_ = true;
-          MuteRemoteAudio(props);
-        }
-        const auto status = props ? props->connection_status_.load()
-                                  : MiniRtcConnectionStatus::MiniRtcConnectionClosed;
-        const bool usable = props && props->peer_ && !props->closing_;
-        const bool connecting = usable &&
-            (status == MiniRtcConnectionStatus::MiniRtcConnectionConnecting ||
-             status == MiniRtcConnectionStatus::MiniRtcConnectionGathering);
-        if (!signal_connected_ && !DetachedHostFrontend())
-          operation.state = OperationState::Finished;
-        else if (!(usable && status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) &&
-                 (!connecting || operation.password)) {
-          std::string password = operation.password.value_or("");
-          bool remember = operation.remember_password;
-          if (!operation.password)
-            for (const auto& [_, recent] : recent_connections_)
-              if (recent.lan.address.empty())
-                if (recent.remote_id == operation.id) {
-                  password = recent.password;
-                  remember = recent.remember_password;
-                  break;
-                }
-          // Join itself determines availability. Background probes must never
-          // overwrite the interactive page's single pending presence probe.
-          ConnectTo(operation.id, password.c_str(), remember, true, true);
-          props = FindRemoteSession(operation.id);
-          if (props && props->closing_) {
-            // ConnectTo retained these credentials in pending_reconnects_.
-            operation.password.reset();
-            operation.state = OperationState::Queued;
-            --running;
-            continue;
-          }
-          operation.password.reset();
-        }
-      } else if (!props || !props->peer_ ||
-                 props->connection_status_ != MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
+      if (!props || !props->peer_ ||
+          props->connection_status_ != MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
         operation.state = OperationState::Finished;
       } else if (operation.action == "file") {
         if (!transfers_.ProcessSelectedFile(operation.file, props,
@@ -8040,9 +7163,8 @@ void GuiApplication::SyncGallery() {
     tile.connected = props &&
                      props->connection_status_ == MiniRtcConnectionStatus::MiniRtcConnectionConnected &&
                      !props->closing_;
-    const auto online = device_presence_cache_.GetOnline(id);
-    tile.online = tile.connected || online.value_or(false);
-    tile.presence_known = tile.connected || online.has_value();
+    tile.online = tile.connected;
+    tile.presence_known = tile.connected;
     tile.status = UiText(
         tile.connected ? tr("等待画面")
                        : tr("未连接"));
@@ -8331,13 +7453,31 @@ void GuiApplication::Cleanup() {
   }
 #endif
   ui_.reset();
-  if (update_checker_) {
-    update_checker_->Stop();
-  }
-#if CROSSDESK_HAS_UPDATER
-  updater_.reset();
-#endif
   SDL_Quit();
 }
+
+#ifdef _WIN32
+void GuiApplication::ApplyLocalHostLanWarning(const std::string& endpoint,
+                                              const std::string& error) {
+  if (!ui_) return;
+  if (ui_->main->get_can_show_release_welcome() &&
+      !ui_->main->get_lan_port_editing() &&
+      !ui_->main->get_lan_port_dirty()) {
+    ui_->main->set_lan_access_warning_endpoint(UiText(endpoint));
+    ui_->main->set_lan_access_warning(UiText(error));
+  }
+}
+
+void GuiApplication::ApplyLocalHostLanOpError(const std::string& action,
+                                              const std::string& error) {
+  if (!ui_) return;
+  if (action == "lan_configure" || action == "lan_select_address")
+    ui_->main->set_lan_endpoint_error(UiText(error));
+  else if (action == "lan_listen_all")
+    ui_->main->set_settings_save_error(UiText(error));
+  else
+    lan_error_ = error;
+}
+#endif
 
 }  // namespace crossdesk

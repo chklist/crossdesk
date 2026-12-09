@@ -25,17 +25,12 @@ void ControllerSession::Enqueue(Event e) noexcept {
   } catch (...) { /* Allocation failure cannot escape a C callback. */
   }
 }
-void ControllerSession::Signal(MiniRtcSignalStatus s, const char *id, size_t n,
-                               void *p) {
-  try {
-    static_cast<ControllerSession *>(p)->Enqueue(
-        {0, s, id && n < 256 ? std::string(id, n) : ""});
-  } catch (...) {
-  }
-}
 void ControllerSession::Connection(MiniRtcConnectionStatus s, const char *, size_t,
                                    void *p) {
   auto &session = *static_cast<ControllerSession *>(p);
+  if (auto direct = std::atomic_load(&session.direct_)) {
+    direct->Status(s);
+  }
   session.Enqueue({1, s, {}});
 }
 void ControllerSession::Data(const char *data, size_t n, const char *, size_t,
@@ -85,22 +80,18 @@ void ControllerSession::Network(const char *, size_t, MiniRtcTraversalMode mode,
 }
 MiniRtcParams ControllerSession::Parameters() {
   MiniRtcParams p{};
-  std::snprintf(p.signal_server_ip, sizeof(p.signal_server_ip), "%s",
-                options_.host.c_str());
   std::snprintf(p.log_path, sizeof(p.log_path), "%s",
                 options_.log_directory.c_str());
-  p.signal_server_port = options_.port;
   p.hardware_acceleration = options_.hardware_acceleration;
   p.native_video_output = true;
   p.av1_encoding = false;
-  p.turn_mode = MiniRtcTurnAutoUdpTcp;
+  p.turn_mode = MiniRtcTurnDisabled;
   p.enable_srtp = true;
   p.video_content_type = MiniRtcVideoContentType::ScreenContent;
   p.video_quality = MiniRtcVideoQualityLow;
   p.video_frame_rate = 30;
   p.video_degradation_preference =
       MiniRtcVideoDegradationPreference::MaintainResolution;
-  p.on_signal_status = Signal;
   p.on_connection_status = Connection;
   p.on_net_status_report = Network;
   p.on_receive_data_buffer = Data;
@@ -111,24 +102,26 @@ MiniRtcParams ControllerSession::Parameters() {
   p.user_data = this;
   return p;
 }
-void ControllerSession::Connect(SessionOptions options, std::string device,
+void ControllerSession::Connect(SessionOptions options, std::string endpoint,
                                 std::string password) {
   Disconnect();
-  if (device.size() != 9 ||
-      device.find_first_not_of("0123456789") != std::string::npos)
-    throw std::invalid_argument("device ID must contain 9 digits");
+  if (options.port < 1 || options.port > 65535 ||
+      options.log_directory.empty() || options.log_directory.size() >= 256 ||
+      options.display < 0 || options.display > 63)
+    throw std::invalid_argument("invalid port, log directory or display index");
+  const auto normalized =
+      mobile_controller::DirectConnection::DialTarget(endpoint, options.port);
+  if (normalized.empty())
+    throw std::invalid_argument("invalid endpoint; expected ip[:port] or domain[:port]");
+  if (!mobile_controller::DirectConnection::ValidFingerprint(options.expected_key))
+    throw std::invalid_argument("invalid TLS fingerprint");
   if (password.size() > 256 || password.find('\0') != std::string::npos)
     throw std::invalid_argument("invalid password length or encoding");
-  if (options.host.empty() || options.host.size() >= 256 || options.port < 1 ||
-      options.port > 65535 || options.log_directory.empty() ||
-      options.log_directory.size() >= 256 || options.display < 0 ||
-      options.display > 63)
-    throw std::invalid_argument(
-        "invalid server, log directory or display index");
   options_ = std::move(options);
-  device_ = std::move(device);
+  endpoint_ = normalized;
   password_ = std::move(password);
-  state_ = "registering";
+  remote_fingerprint_.clear();
+  state_ = "connecting";
   error_.clear();
   remote_capabilities_ = json::object();
   remote_results_.clear();
@@ -154,11 +147,15 @@ void ControllerSession::Connect(SessionOptions options, std::string device,
     callback_display_ = options_.display;
     frames_.Reset(generation_);
   }
-  // The server assigns a temporary controller identity on this connection.
-  // Never register a desktop identity or persist local credentials.
   client_id_.clear();
   InitializeControllerDiagnostics(options_.log_directory);
-  WriteControllerDiagnostic("Session registering");
+  WriteControllerDiagnostic("Direct session connecting to " + endpoint_);
+  if (!mobile_controller::DirectConnection::ValidPassword(password_)) {
+    std::fill(password_.begin(), password_.end(), '\0');
+    password_.clear();
+    Fail("incorrect_password");
+    return;
+  }
   auto p = Parameters();
   peer_ = MiniRtcCreatePeer(&p);
   if (!peer_) {
@@ -172,8 +169,22 @@ void ControllerSession::Connect(SessionOptions options, std::string device,
   MiniRtcAddDataStream(peer_, web_clipboard::kStream, true);
   MiniRtcAddDataStream(peer_, kFileStream, true);
   MiniRtcAddDataStream(peer_, kFileFeedbackStream, true);
-  if (MiniRtcInit(peer_) != 0)
-    Fail("media_initialization_failed");
+  auto direct = std::make_shared<mobile_controller::DirectConnection>();
+  std::atomic_store(&direct_, direct);
+  const bool started = direct->Start(
+      peer_, endpoint_, password_, options_.expected_key, false,
+      [this](MiniRtcConnectionStatus status, const std::string &detail) {
+        if (status == MiniRtcConnectionConnected) {
+          Enqueue({6, status, detail});
+        } else {
+          Enqueue({0, status, detail});
+        }
+      });
+  std::fill(password_.begin(), password_.end(), '\0');
+  password_.clear();
+  if (!started) {
+    Fail("connection_failed");
+  }
 }
 void ControllerSession::Tick() {
   std::deque<Event> pending;
@@ -190,48 +201,41 @@ void ControllerSession::Tick() {
     return;
   }
   if (!Connected() && std::chrono::steady_clock::now() >= deadline_) {
-    Fail(state_ == "registering" ? "signaling_timeout" : "connection_timeout");
+    Fail("connection_timeout");
     return;
   }
   for (auto &e : pending) {
     if (Finished())
       break;
-    if (e.kind == 0) {
-      WriteControllerDiagnostic("Signal status: " + std::to_string(e.code));
-      if (e.code == MiniRtcSignalTlsCertError) {
-        Fail("tls_certificate_error");
+    if (e.kind == 6) {
+      remote_fingerprint_ = e.data;
+      if (auto direct = std::atomic_load(&direct_)) {
+        client_id_ = direct->RemotePeerId();
+      }
+      WriteControllerDiagnostic("Direct channel authenticated");
+    } else if (e.kind == 0) {
+      WriteControllerDiagnostic("Direct status: " + std::to_string(e.code) +
+                                (e.data.empty() ? "" : " (" + e.data + ")"));
+      if (e.code == MiniRtcConnectionIncorrectPassword) {
+        Fail("incorrect_password");
         break;
       }
-      if (e.code == MiniRtcSignalFailed) {
-        Fail("signaling_login_failed");
+      if (e.code == MiniRtcConnectionRemoteUnavailable) {
+        Fail("device_offline_or_unavailable");
         break;
       }
-      // The initial signaling transport can recover before a remote join is
-      // sent. Keep its backoff worker alive within the original deadline.
-      if (e.code == MiniRtcSignalReconnecting && state_ == "registering") {
-        WriteControllerDiagnostic("Initial signaling retry within connection deadline");
-        continue;
-      }
-      if (e.code == MiniRtcSignalClosed || e.code == MiniRtcSignalServerClosed ||
-          e.code == MiniRtcSignalReconnecting) {
-        Fail("signaling_disconnected");
+      if (e.code == MiniRtcConnectionClosed) {
+        Fail("remote_disconnected");
         break;
       }
-      if (e.code != MiniRtcSignalConnected)
-        continue;
-      if (state_ == "registering") {
-        if (e.data.size() != 13 || e.data.rfind("cli-", 0) != 0 ||
-            e.data.find_first_not_of("0123456789", 4) != std::string::npos) {
-          Fail("cli_identity_not_supported");
-          break;
+      if (e.code == MiniRtcConnectionFailed) {
+        if (e.data.rfind("HostKeyChanged:", 0) == 0) {
+          remote_fingerprint_ = e.data.substr(15);
+          Fail("host_key_changed");
+        } else {
+          Fail(Connected() ? "connection_lost" : "connection_failed");
         }
-        client_id_ = e.data;
-        state_ = "connecting";
-        const auto join = device_ + "@" + password_;
-        if (MiniRtcJoinConnection(peer_, join.c_str()) != 0)
-          Fail("join_request_failed");
-        std::fill(password_.begin(), password_.end(), '\0');
-        password_.clear();
+        break;
       }
     } else if (e.kind == 1) {
       WriteControllerDiagnostic("Connection status: " + std::to_string(e.code) + " (session " + state_ + ")");
@@ -355,8 +359,12 @@ void ControllerSession::ClosePeers() {
     callback_generation_ = ++generation_;
     frames_.Reset(generation_);
   }
+  auto direct = std::atomic_exchange(
+      &direct_, std::shared_ptr<mobile_controller::DirectConnection>{});
+  if (direct) {
+    direct->Stop();
+  }
   if (peer_) {
-    MiniRtcLeaveConnection(peer_, device_.c_str());
     MiniRtcDestroyPeer(&peer_);
   }
   std::fill(password_.begin(), password_.end(), '\0');
@@ -529,6 +537,8 @@ json ControllerSession::Status() const {
                   {"right", displays_[i].right}, {"bottom", displays_[i].bottom}});
   std::lock_guard lock(mutex_);
   return {{"state", state_},
+          {"endpoint", endpoint_},
+          {"fingerprint", remote_fingerprint_},
           {"client_id", client_id_},
           {"error", error_},
           {"generation", generation_},

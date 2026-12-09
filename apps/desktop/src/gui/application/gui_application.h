@@ -17,15 +17,11 @@
 
 #include <remote_action.h>
 
-#include "application/signal_connection_indicator.h"
 #include "rendering/video_geometry.h"
 #include "runtime/cursor_state_provider.h"
 #include "runtime/gui_runtime.h"
 
 namespace crossdesk {
-
-class UpdateChecker;
-namespace updater { class Controller; }
 
 // Slint application shell. GuiRuntime remains the owner of transport, media,
 // device, clipboard, transfer and settings behavior.
@@ -67,19 +63,19 @@ private:
   void UpdateTickInterval();
 #ifdef _WIN32
   void TickLocalHost();
+  void ApplyLocalHostLanWarning(const std::string& endpoint,
+                                const std::string& error);
+  void ApplyLocalHostLanOpError(const std::string& action,
+                                const std::string& error);
   void PollHostPresence(uint64_t now);
   std::unique_ptr<ServiceQueryWorker> host_presence_worker_;
   uint64_t next_host_presence_query_ = 0;
   std::optional<bool> service_host_online_;
   bool service_host_in_other_session_ = false;
 #endif
-  void PollUpdateCheck();
   void ExportDiagnosticLogs();
   void PollDiagnosticExport();
   void ShareLocalCursorState();
-  bool RequestPasswordChange(const std::string &password);
-  void HandlePasswordChangeResult();
-  void HandleCredentialRecovery();
   void SyncMainWindow();
   void ShowGalleryWindow();
   void CloseGalleryWindow();
@@ -91,7 +87,7 @@ private:
   void GalleryAction(const std::string& action, const std::string& value,
                      bool gallery_window = true);
   bool AddGalleryDevice(const std::string& id, const std::string& password,
-                        const std::string& group, bool remember_password, bool direct = false);
+                        const std::string& group, bool remember_password);
   bool ImportGalleryRecent(const std::string& group);
   void DeviceGroupAction(const std::string& action, const std::string& value,
                          bool gallery_window);
@@ -106,7 +102,6 @@ private:
   void ReleaseControl(bool preserve_local_ui = false);
   void SyncAudioPlayback();
   void SaveGalleryWindowState();
-  void SyncAnnouncements();
   void SyncConnectionDialog();
   void SyncPlatformDialogs();
   void SyncStreamWindows();
@@ -144,17 +139,8 @@ private:
   void ResetSettingsUi(bool gallery_window = false);
   bool SaveClipboardSyncSetting(bool enabled);
   void SyncMacosModifierSwapSetting();
-  bool ValidateSelfHostedSettingsFromUi(bool gallery_window = false);
   bool SaveSettingsFromUi(bool gallery_window = false);
   bool PersistSettingsFromUi(bool gallery_window);
-  void StopIdConnections();
-  bool CanChangeIpOnlyPolicy() const;
-  bool SaveIpOnlyPolicy(bool only);
-  void SyncIpOnlyPolicyUi();
-#if _WIN32
-  uint64_t next_ip_only_conflict_check_ = 0;
-  bool ip_only_conflict_ = false;
-#endif
   void ApplySettingsFromConfig(bool reconnect);
 #if _WIN32 && CROSSDESK_PORTABLE
   void CheckPortableWindowsService();
@@ -185,10 +171,6 @@ private:
   bool OpenUrl(const std::string &url);
 
   std::unique_ptr<SlintUi> ui_;
-  std::unique_ptr<UpdateChecker> update_checker_;
-#if CROSSDESK_HAS_UPDATER
-  std::unique_ptr<updater::Controller> updater_;
-#endif
   CursorStateProvider cursor_state_provider_;
   std::unordered_map<std::string, CursorDeliveryState>
       cursor_delivery_states_;
@@ -197,7 +179,6 @@ private:
   std::chrono::steady_clock::time_point last_video_frame_gap_log_time_{};
   std::atomic<bool> video_present_queued_{false};
   std::atomic<bool> video_present_enabled_{false};
-  SignalConnectionIndicator signal_connection_indicator_;
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   bool use_xwayland_gui_ = false;
   bool use_x11_custom_titlebar_ = false;

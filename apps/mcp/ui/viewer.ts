@@ -37,7 +37,7 @@ root.innerHTML = `
       <fieldset id="connection-fields">
         <label for="device">设备</label><select id="device"><option value="">连接新设备</option></select>
         <div id="new-device">
-          <label for="device-id">设备 ID</label><input id="device-id" inputmode="numeric" autocomplete="off" placeholder="输入 9 位设备 ID" maxlength="11">
+          <label for="device-id">目标地址</label><input id="device-id" autocomplete="off" placeholder="192.168.1.20:52888 或域名" maxlength="260">
         </div>
         <label for="password">访问密码</label><div class="password-field"><input id="password" type="password" autocomplete="off" maxlength="256" placeholder="输入远端访问密码"><button type="button" id="password-toggle" aria-label="显示密码" aria-pressed="false">显示</button></div>
         <label for="mode">授权范围</label><select id="mode" aria-describedby="mode-description"><option value="observe">仅查看画面</option><option value="control">允许 Agent 操作</option></select>
@@ -53,8 +53,8 @@ root.innerHTML = `
           <div id="saved-unlock-field" hidden><label for="saved-unlock-password">系统锁屏密码</label><input id="saved-unlock-password" type="password" autocomplete="off" maxlength="256"></div>
         </details>
         <details id="advanced"><summary>高级设置</summary>
-          <label for="server">服务器</label><input id="server" value="api.crossdesk.cn" autocomplete="off">
-          <div class="row"><div><label for="port">端口</label><input id="port" type="number" min="1" max="65535" value="9099"></div><div><label for="display">显示器索引</label><input id="display" type="number" min="0" max="63" value="0"></div></div>
+          <label for="fingerprint">TLS 指纹 <span class="optional">可选</span></label><input id="fingerprint" autocomplete="off" placeholder="SHA-256 指纹（可选）" maxlength="128">
+          <div class="row"><div><label for="port">默认端口</label><input id="port" type="number" min="1" max="65535" value="52888"></div><div><label for="display">显示器索引</label><input id="display" type="number" min="0" max="63" value="0"></div></div>
         </details>
       </fieldset>
       <button id="connect" type="button" class="primary" disabled><span id="connect-label">授权并连接</span>${icon("arrow")}</button>
@@ -62,7 +62,7 @@ root.innerHTML = `
     </div>
     <div id="session-card" hidden>
       <div class="device-card"><div class="device-icon">${icon("monitor")}</div><div class="device-identity"><strong id="session-device">远程电脑</strong><span id="session-platform">已连接</span></div></div>
-      <dl class="session-details"><div id="session-device-id-row" hidden><dt>设备 ID</dt><dd id="session-device-id"></dd></div><div><dt>访问权限</dt><dd id="session-access"></dd></div><div><dt>显示器</dt><dd id="session-display"></dd></div><div><dt>Agent 状态</dt><dd id="session-agent"></dd></div><div><dt>锁屏密码</dt><dd id="session-unlock-credential"></dd></div><div id="session-unlock-row" hidden><dt>解锁状态</dt><dd class="session-unlock-details"><span id="session-unlock-state"></span></dd></div></dl>
+      <dl class="session-details"><div id="session-device-id-row" hidden><dt>目标地址</dt><dd id="session-device-id"></dd></div><div><dt>访问权限</dt><dd id="session-access"></dd></div><div><dt>显示器</dt><dd id="session-display"></dd></div><div><dt>Agent 状态</dt><dd id="session-agent"></dd></div><div><dt>锁屏密码</dt><dd id="session-unlock-credential"></dd></div><div id="session-unlock-row" hidden><dt>解锁状态</dt><dd class="session-unlock-details"><span id="session-unlock-state"></span></dd></div></dl>
       <label class="check"><input id="recovery" type="checkbox"><span>断线自动恢复</span></label>
       <p class="session-note">关闭页面不会断开连接。</p>
     </div>
@@ -159,17 +159,12 @@ const messages: Record<string, string> = {
   CONNECTION_FAILED: "连接失败，请检查设备是否在线及服务器设置。",
   CONNECTION_TIMEOUT: "等待远端画面超时，请检查远端状态后重试。",
   CONNECTION_LOST: "远程连接已中断。请检查远端状态并重新连接。",
-  signaling_timeout: "连接信令服务器超时，请检查本机网络、代理和服务器状态。",
-  signaling_disconnected: "信令连接已中断，请检查本机网络、代理和服务器状态。",
-  signaling_login_failed: "信令服务器登录失败，请检查服务器配置。",
-  tls_certificate_error: "信令服务器证书验证失败，请检查证书和本机时间。",
-  cli_identity_not_supported: "信令服务器需要支持 CLI 身份注册，请更新服务器。",
-  join_request_failed: "发送设备连接请求失败，请检查信令连接。",
+  host_key_changed: "远端设备 TLS 指纹发生变化，请核对后重新配置指纹。",
   incorrect_password: "访问密码错误，请重新输入。",
-  device_not_found: "设备 ID 无效或已过期，请确认设备 ID。",
-  device_offline_or_unavailable: "远端设备暂不可连接，请检查被控端的在线状态。",
+  device_offline_or_unavailable: "远端设备暂不可连接或触发认证限流，请检查被控端状态。",
   connection_timeout: "等待远端连接超时，请检查被控端和网络状态。",
-  connection_failed: "远端连接建立失败，请检查双方网络和中继服务器状态。",
+  connection_failed: "远端连接建立失败，请检查目标地址、端口和 UDP 连通性。",
+  direct_connection_failed: "直连建立失败，请检查目标地址与端口。",
   connection_lost: "远端连接已中断，请检查双方网络状态。",
   remote_disconnected: "远端已断开连接。",
   display_not_available: "所选显示器当前不可用，请检查显示器索引。",
@@ -194,7 +189,7 @@ const messages: Record<string, string> = {
   SAVE_UNLOCK_REQUIRED: "请勾选保存锁屏密码。",
   NATIVE_PACKAGE_MISSING:
     "缺少对应平台的 CLI 运行组件，请检查包安装是否启用了 optional dependencies。",
-  INVALID_ARGUMENT: "请检查设备 ID、服务器和输入内容。",
+  INVALID_ARGUMENT: "请检查目标地址、端口和输入内容。",
   DEVICE_ALIAS_CONFLICT: "这个备注已属于另一台设备，请换一个备注。",
 };
 function text(id: string, value: string) {
@@ -309,7 +304,6 @@ function check(result: Data): Data {
 async function devices() {
   const result = await invoke("devices");
   if (!started && result.defaults) {
-    input("server").value = result.defaults.server;
     input("port").value = String(result.defaults.port);
   }
   const chosen = select("device").value || context?.device_alias || "";
@@ -317,7 +311,7 @@ async function devices() {
   savedDevices = result.devices ?? [];
   for (const d of savedDevices)
     select("device").add(
-      new Option(`${d.device_alias} · ${d.device_id}`, d.device_alias),
+      new Option(`${d.device_alias} · ${d.endpoint}:${d.port}`, d.device_alias),
     );
   select("device").value = [...select("device").options].some(
     (o) => o.value === chosen,
@@ -330,7 +324,7 @@ function deviceChanged() {
   const saved = !!select("device").value;
   element("new-device").hidden = saved;
   element("new-device-label").hidden = saved;
-  input("server").disabled = input("port").disabled = saved;
+  input("fingerprint").disabled = input("port").disabled = saved;
   input("password").placeholder = saved
     ? "留空使用已保存的密码"
     : "输入远端访问密码";
@@ -509,7 +503,7 @@ function renderStatus(s: Data) {
   text("session-platform", platform);
   const device = savedDevices.find((d) => d.device_alias === s.device_alias);
   element("session-device-id-row").hidden = !device;
-  text("session-device-id", device ? String(device.device_id).replace(/(\d{3})(?=\d)/g, "$1 ") : "");
+  text("session-device-id", device ? `${device.endpoint}:${device.port}` : "");
   text("session-access", s.control_allowed ? "查看与操作" : "仅查看");
   text("session-display", `显示器 ${(s.display ?? 0) + 1}`);
   text("session-agent", agentLabel);
@@ -562,9 +556,11 @@ async function connect() {
     ...(saved
       ? { device_alias: saved }
       : {
-          device_id: input("device-id").value.replace(/\s/g, ""),
-          server: input("server").value,
+          endpoint: input("device-id").value.trim(),
           port: Number(input("port").value),
+          ...(input("fingerprint").value.trim()
+            ? { fingerprint: input("fingerprint").value.trim() }
+            : {}),
           ...(input("label").value ? { label: input("label").value } : {}),
         }),
   };

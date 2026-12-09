@@ -109,7 +109,7 @@ export class NativeClient {
   private closed = false;
   private exited = false;
   private closing?: Promise<void>;
-  constructor(binary: string, server: string, port: number, logs: string,
+  constructor(binary: string, port: number, logs: string,
     readonly videoOptions: VideoOptions = { decode_path: "browser", decoder: "auto" }) {
     this.child = spawn(
       binary,
@@ -119,8 +119,6 @@ export class NativeClient {
         "--password-fd",
         "3",
         "--video-ws",
-        "--server",
-        server,
         "--port",
         String(port),
         "--log-dir",
@@ -143,10 +141,11 @@ export class NativeClient {
     this.child.stdout!.once("end", () => this.fail());
   }
   async connect(
-    device: string,
+    endpoint: string,
     password: string,
     mode: string,
     display: number,
+    fingerprint?: string,
     signal?: AbortSignal,
   ): Promise<Data> {
     if (Buffer.byteLength(password) > 256 || /[\0\r\n]/.test(password))
@@ -170,7 +169,18 @@ export class NativeClient {
     const secret = Buffer.from(password + "\n");
     password = "";
     (this.child.stdio[3] as Writable).end(secret, () => secret.fill(0));
-    return this.request("connect", { device, mode, display, ...this.videoOptions }, 7000, signal);
+    return this.request(
+      "connect",
+      {
+        endpoint,
+        mode,
+        display,
+        ...(fingerprint ? { fingerprint } : {}),
+        ...this.videoOptions,
+      },
+      7000,
+      signal,
+    );
   }
   request(
     method: string,

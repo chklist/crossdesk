@@ -578,12 +578,10 @@ int View(SessionOptions options, const std::string &device,
         fps_sample_at = now;
       }
       auto st = s.Status();
-      const auto last_state = st["state"].get<std::string>();
       std::string progress =
-          first_output_at               ? "Displaying"
-          : s.Connected()               ? "Connected, waiting for first frame"
-          : last_state == "registering" ? "Connecting to server"
-                                        : "Connecting to device";
+          first_output_at ? "Displaying"
+          : s.Connected() ? "Connected, waiting for first frame"
+                          : "Connecting to host";
       const auto elapsed =
           std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
                              now - connected_at.value_or(started))
@@ -881,10 +879,20 @@ int Bridge(int fd, SessionOptions options, int password_fd) {
             if (s.Connected() ||
                 (!s.Finished() && s.Status()["state"] != "idle"))
               throw std::invalid_argument("session_active");
-            options.display = Integer(j, "display", 0, 63, 0);
+            SessionOptions connect_options = options;
+            connect_options.display = Integer(j, "display", 0, 63, 0);
+            if (j.contains("port")) {
+              connect_options.port = Integer(j, "port", 1, 65535, options.port);
+            }
+            if (j.contains("fingerprint") && j["fingerprint"].is_string()) {
+              connect_options.expected_key =
+                  j["fingerprint"].get<std::string>();
+            }
+            const auto target = j.contains("endpoint")
+                                    ? j.at("endpoint").get<std::string>()
+                                    : j.at("device").get<std::string>();
             auto password = SecretFd(password_fd);
-            s.Connect(options, j.at("device").get<std::string>(),
-                      std::move(password));
+            s.Connect(connect_options, target, std::move(password));
             input.control = false;
             input.command_mode = false;
             input.center_x = input.center_y = .5;
@@ -1028,16 +1036,16 @@ int Bridge(int fd, SessionOptions options, int password_fd) {
   s.Disconnect();
   return interrupted ? 130 : 0;
 }
-const char *help = R"(crossdesk-cli <9-digit-device-id> [--renderer auto|ansi|kitty|sixel] [--fps 1..30]
-               [--display 0..63] [--control] [--server host] [--port 9099]
+const char *help = R"(crossdesk-cli <ip[:port]|domain[:port]> [--renderer auto|ansi|kitty|sixel] [--fps 1..30]
+               [--display 0..63] [--control] [--port 52888] [--fingerprint <sha256>]
                [--quality low|balanced|high|ultra] [--ansi-detail quadrant|half] [--zoom 1..32|native]
                [--cell-aspect auto|0.2..2]
-crossdesk-cli view <9-digit-device-id> [options] (compatibility alias)
+crossdesk-cli view <ip[:port]|domain[:port]> [options] (compatibility alias)
 crossdesk-cli doctor [--json]
-crossdesk-cli bridge --stdio [--password-fd 3] [--server host] [--port 9099]
-crossdesk-cli agent --stdio [--password-fd 3] [--video-ws] [--server host] [--port 9099]
+crossdesk-cli bridge --stdio [--password-fd 3] [--port 52888] [--fingerprint <sha256>]
+crossdesk-cli agent --stdio [--password-fd 3] [--video-ws] [--port 52888] [--fingerprint <sha256>]
 
-Connect by device ID: read-only and silent by default; hidden password prompt on the local terminal.
+Connect directly by IP or domain: read-only and silent by default; hidden password prompt on the local terminal.
 Read-only: c enables control; q or Ctrl+C quits; ? shows local commands.
 Ctrl+] enters persistent local mode: c selects control on return; q quits; Esc/Ctrl+C returns.
 View keys (read-only/local): +/- zoom at mouse (= also zooms in); f restores the full desktop and resets pan.
@@ -1056,7 +1064,7 @@ Explicit --fps keeps a fixed preview request. Kitty transport fallback keeps the
 Preview requests above 15 use the negotiated interactive 30 FPS stream; lower requests use 1/8/15 FPS.
 bridge: private NDJSON v1, default 8 FPS, credentials on a separate inherited descriptor.
 agent: crossdesk-automation/1, structured actions and PNG screenshots; no terminal required.
-No IP direct connection, audio playback, clipboard or file transfer support.
+Audio playback, clipboard and file transfer are omitted in terminal modes.
 )";
 } // namespace
 int main(int argc, char **argv) {
@@ -1103,9 +1111,9 @@ int main(int argc, char **argv) {
     }
     int i = 2;
     if (command != "view" && command != "bridge" && command != "agent") {
-      if (command.find_first_not_of("0123456789") != std::string::npos)
+      if (command.empty() || command[0] == '-')
         throw std::invalid_argument(
-            "expected a 9-digit device ID or a command; use --help");
+            "expected an endpoint (ip[:port] or domain[:port]) or a command; use --help");
       command = "view";
       i = 1;
     }
@@ -1119,11 +1127,8 @@ int main(int argc, char **argv) {
     if (command == "agent") options.fps = 30;
     if (command == "view") {
       if (i >= argc)
-        throw std::invalid_argument("device ID required");
+        throw std::invalid_argument("endpoint required");
       device = argv[i++];
-      if (device.size() != 9 ||
-          device.find_first_not_of("0123456789") != std::string::npos)
-        throw std::invalid_argument("device ID must contain 9 digits");
     }
     auto number = [](const std::string &s, int lo, int hi) {
       size_t used = 0;
@@ -1144,10 +1149,10 @@ int main(int argc, char **argv) {
         if (i + 1 >= argc)
           throw std::invalid_argument("option value missing");
         std::string value = argv[++i];
-        if (a == "--server")
-          options.host = value;
-        else if (a == "--port")
+        if (a == "--port")
           options.port = number(value, 1, 65535);
+        else if (a == "--fingerprint")
+          options.expected_key = value;
         else if (a == "--log-dir" && command == "agent")
           options.log_directory = value;
         else if (a == "--fps" && command == "view") {
@@ -1180,6 +1185,11 @@ int main(int argc, char **argv) {
           throw std::invalid_argument("unsupported option");
       }
     }
+    if (command == "view" &&
+        mobile_controller::DirectConnection::DialTarget(device, options.port).empty())
+      throw std::invalid_argument("invalid endpoint; expected ip[:port] or domain[:port]");
+    if (!mobile_controller::DirectConnection::ValidFingerprint(options.expected_key))
+      throw std::invalid_argument("invalid TLS fingerprint");
     if (renderer != "auto" && renderer != "ansi" && renderer != "kitty" &&
         renderer != "sixel")
       throw std::invalid_argument("unknown renderer");
