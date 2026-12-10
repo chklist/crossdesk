@@ -689,8 +689,6 @@ void ScreenCapturerDxgi::CaptureLoop() {
       pending_readbacks_ = 0;
       cached_frame_valid = false;
       hdr_fallback_required_ = true;
-      LOG_WARN("DXGI: HDR conversion unavailable, hr=0x{:08X}",
-               static_cast<uint32_t>(result));
       capture_lock.unlock();
       if (callback_)
         callback_(nullptr, ScreenCapturer::kBackendReset, 0, 0, "", nullptr);
