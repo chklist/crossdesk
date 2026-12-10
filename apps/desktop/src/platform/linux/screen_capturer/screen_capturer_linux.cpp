@@ -303,6 +303,14 @@ bool ScreenCapturerLinux::IsWaylandPortalRunning() const {
   return false;
 }
 
+void ScreenCapturerLinux::SetWaylandVideoWanted(bool wanted) {
+#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  if (backend_ == BackendType::kWayland && impl_) {
+    static_cast<ScreenCapturerWayland*>(impl_.get())->SetVideoWanted(wanted);
+  }
+#endif
+}
+
 void ScreenCapturerLinux::RequestWaylandRefreshFrame() {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
   if (backend_ == BackendType::kWayland && impl_) {

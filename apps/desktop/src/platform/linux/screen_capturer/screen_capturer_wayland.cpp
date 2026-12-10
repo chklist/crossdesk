@@ -116,7 +116,8 @@ int ScreenCapturerWayland::Start(bool show_cursor) {
   cursor_metadata_enabled_ = false;
   cursor_metadata_seen_ = false;
   cursor_metadata_missing_buffers_ = 0;
-  refresh_frame_requested_.store(false, std::memory_order_release);
+  refresh_burst_remaining_.store(0, std::memory_order_release);
+  last_delivered_ms_.store(0, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(last_frame_mutex_);
     last_nv12_.clear();
@@ -263,9 +264,20 @@ void ScreenCapturerWayland::Run() {
           running_ = false;
           break;
         }
-      } else if (refresh_frame_requested_.exchange(false,
-                                                   std::memory_order_acq_rel)) {
-        EmitCachedFrame();
+      } else if (last_frame > 0 &&
+                 video_wanted_.load(std::memory_order_acquire)) {
+        const int64_t last_delivered =
+            last_delivered_ms_.load(std::memory_order_acquire);
+        int burst = refresh_burst_remaining_.load(std::memory_order_acquire);
+        if (burst > 0) {
+          if (last_delivered == 0 || (now - last_delivered) >= 150) {
+            refresh_burst_remaining_.compare_exchange_strong(
+                burst, burst - 1, std::memory_order_acq_rel);
+            EmitCachedFrame();
+          }
+        } else if (last_delivered == 0 || (now - last_delivered) >= 500) {
+          EmitCachedFrame();
+        }
       }
     }
 
@@ -297,6 +309,7 @@ void ScreenCapturerWayland::EmitCachedFrame() {
     const std::string stream_id = MakeDisplayStreamId(0);
     callback_(frame_copy.data(), static_cast<int>(frame_copy.size()), width,
               height, stream_id.c_str(), nullptr);
+    last_delivered_ms_.store(NowMs(), std::memory_order_release);
   }
 }
 

@@ -39,6 +39,7 @@ class ScreenCapturerLinux : public ScreenCapturer {
   int GetCurrentMonitorIndex() const override { return current_monitor_index_.load(); }
   bool UsesWaylandPortal() const { return backend_ == BackendType::kWayland; }
   bool IsWaylandPortalRunning() const;
+  void SetWaylandVideoWanted(bool wanted);
   void RequestWaylandRefreshFrame();
   bool RefreshIdleDisplays(const std::function<bool(size_t)>& accept) override;
   void SetX11VideoWanted(bool wanted);

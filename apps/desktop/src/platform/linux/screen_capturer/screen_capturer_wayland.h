@@ -53,8 +53,11 @@ class ScreenCapturerWayland : public ScreenCapturer {
 
   std::vector<DisplayInfo> GetDisplayInfoList() override;
   bool IsRunning() const { return running_.load(std::memory_order_acquire); }
+  void SetVideoWanted(bool wanted) {
+    video_wanted_.store(wanted, std::memory_order_release);
+  }
   void RequestRefreshFrame() {
-    refresh_frame_requested_.store(true, std::memory_order_release);
+    refresh_burst_remaining_.store(6, std::memory_order_release);
   }
 
  private:
@@ -89,7 +92,9 @@ class ScreenCapturerWayland : public ScreenCapturer {
   std::atomic<bool> pipewire_format_ready_{false};
   std::atomic<int64_t> pipewire_stream_start_ms_{0};
   std::atomic<int64_t> pipewire_last_frame_ms_{0};
-  std::atomic<bool> refresh_frame_requested_{false};
+  std::atomic<int64_t> last_delivered_ms_{0};
+  std::atomic<bool> video_wanted_{true};
+  std::atomic<int> refresh_burst_remaining_{0};
   int initial_monitor_index_ = 0;
   std::atomic<bool> show_cursor_{true};
   std::atomic<int> fps_{60};

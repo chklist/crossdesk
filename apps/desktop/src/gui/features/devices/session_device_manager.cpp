@@ -844,7 +844,9 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
 #if defined(__linux__) && !defined(__OHOS__)
   if (owner_.screen_capturer_is_started_) {
     auto* linux_capture = static_cast<ScreenCapturerLinux*>(screen_capturer_);
-    linux_capture->SetX11VideoWanted(owner_.preview_subscriptions_.WantsVideo(controllers));
+    const bool wants_video = owner_.preview_subscriptions_.WantsVideo(controllers);
+    linux_capture->SetX11VideoWanted(wants_video);
+    linux_capture->SetWaylandVideoWanted(wants_video);
   }
 #endif
 

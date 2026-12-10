@@ -1104,7 +1104,9 @@ void ScreenCapturerWayland::DeliverPendingFrame() {
     callback_(nv12_.data(), static_cast<int>(nv12_.size()), even_width,
               even_height, stream_id.c_str(), nullptr);
   }
-  pipewire_last_frame_ms_.store(NowMs());
+  const int64_t delivered_ms = NowMs();
+  pipewire_last_frame_ms_.store(delivered_ms);
+  last_delivered_ms_.store(delivered_ms, std::memory_order_release);
 }
 
 void ScreenCapturerWayland::UpdateDisplayGeometry(int width, int height) {
