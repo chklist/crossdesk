@@ -323,6 +323,8 @@ void ConfigureHeadlessX11(const std::string& display) {
   // including when inheriting Wayland/DRM or NVIDIA PRIME hints from a shell.
   setenv("DISPLAY", display.c_str(), 1);
   setenv("XDG_SESSION_TYPE", "x11", 1);
+  setenv("GDK_BACKEND", "x11", 1);
+  setenv("QT_QPA_PLATFORM", "xcb", 1);
   unsetenv("WAYLAND_DISPLAY");
   unsetenv("WAYLAND_SOCKET");
   setenv("CROSSDESK_SCREEN_BACKEND", "x11", 1);
@@ -478,6 +480,32 @@ class Child {
   bool own_group_ = true;
 };
 
+class PrivateRuntimeDir {
+ public:
+  PrivateRuntimeDir() = default;
+  PrivateRuntimeDir(const PrivateRuntimeDir&) = delete;
+  PrivateRuntimeDir& operator=(const PrivateRuntimeDir&) = delete;
+  ~PrivateRuntimeDir() {
+    if (!path_.empty()) {
+      std::error_code ec;
+      std::filesystem::remove_all(path_, ec);
+    }
+  }
+
+  bool Create() {
+    std::string tmpl = "/tmp/crossdesk-headless-rt-XXXXXX";
+    if (!mkdtemp(tmpl.data())) return false;
+    chmod(tmpl.c_str(), 0700);
+    path_ = std::move(tmpl);
+    return true;
+  }
+
+  const std::string& path() const { return path_; }
+
+ private:
+  std::string path_;
+};
+
 int Exec(const std::vector<std::string>& arguments) {
   std::vector<char*> argv;
   for (const auto& arg : arguments) argv.push_back(const_cast<char*>(arg.c_str()));
@@ -573,10 +601,23 @@ int RunHeadless(const Options& options, const std::function<int()>& run) {
   XCloseDisplay(probe);
   Diagnostic(spdlog::level::info) << "CrossDesk headless display " << display << " (" << options.size
             << "), XAUTHORITY=" << authority.path() << '\n';
+  PrivateRuntimeDir runtime_dir;
+  if (!session.empty() && !runtime_dir.Create()) {
+    Diagnostic() << "Cannot create isolated XDG_RUNTIME_DIR for headless desktop: "
+              << std::strerror(errno) << '\n';
+    return 1;
+  }
   Child desktop;
   if (!session.empty() && !desktop.Start([&] {
+        // Isolate the virtual desktop from any host Wayland socket or user
+        // session bus (e.g. GNOME's wayland-0 in XDG_RUNTIME_DIR), which
+        // otherwise causes Xfce 4.20+ panels to connect to Mutter and fail
+        // with missing wlr-layer-shell.
+        setenv("XDG_RUNTIME_DIR", runtime_dir.path().c_str(), 1);
         unsetenv("DBUS_SESSION_BUS_ADDRESS");
         unsetenv("SESSION_MANAGER");
+        unsetenv("XDG_CURRENT_DESKTOP");
+        unsetenv("DESKTOP_SESSION");
         return Exec({dbus, "--", session});
       })) return 1;
   Child application;
