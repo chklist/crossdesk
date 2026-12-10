@@ -179,6 +179,7 @@ private:
   int64_t capture_send_us_ = 0, capture_max_send_us_ = 0;
   std::string last_video_frame_stream_id_;
   bool invalid_video_stream_id_logged_ = false;
+  std::vector<std::string> notified_video_controllers_;
 };
 
 } // namespace crossdesk

@@ -777,9 +777,19 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
   }
 #endif
 #if defined(__linux__) && !defined(__OHOS__)
+  auto* linux_capturer = static_cast<ScreenCapturerLinux*>(screen_capturer_);
+  if (owner_.screen_capturer_is_started_ && linux_capturer &&
+      linux_capturer->UsesWaylandPortal() &&
+      !linux_capturer->IsWaylandPortalRunning()) {
+    LOG_WARN("Wayland portal capture stopped unexpectedly; resetting capture state");
+    StopScreenCapturer();
+  }
   // Preserve a running Wayland portal across reconnects.
-  capture_needed = capture_needed || (owner_.screen_capturer_is_started_ &&
-      static_cast<ScreenCapturerLinux*>(screen_capturer_)->UsesWaylandPortal());
+  const bool preserve_wayland_portal =
+      owner_.screen_capturer_is_started_ && linux_capturer &&
+      linux_capturer->UsesWaylandPortal() &&
+      linux_capturer->IsWaylandPortalRunning();
+  capture_needed = capture_needed || preserve_wayland_portal;
 #endif
   if (screen_capturer_ && capture_needed) {
     capture_frame_rate_.store(capture_rate, std::memory_order_relaxed);
@@ -801,6 +811,35 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
   if (!capture_needed && !owner_.screen_capturer_is_started_ && screen_capturer_)
     RefreshIdleDisplays();
   if (!capture_needed) next_capture_start_retry_ = {};
+
+  std::erase_if(notified_video_controllers_, [&](const std::string& id) {
+    return std::find(controllers.begin(), controllers.end(), id) ==
+           controllers.end();
+  });
+  if (owner_.screen_capturer_is_started_) {
+    bool newly_ready_controller = false;
+    for (const std::string& id : controllers) {
+      if (std::find(notified_video_controllers_.begin(),
+                    notified_video_controllers_.end(),
+                    id) == notified_video_controllers_.end() &&
+          owner_.DisplayResolutionsReadyForCapture(id)) {
+        notified_video_controllers_.push_back(id);
+        newly_ready_controller = true;
+      }
+    }
+    if (newly_ready_controller) {
+      capture_restart_pending_ = true;
+#if defined(__linux__) && !defined(__OHOS__)
+      if (auto* active_linux_capturer =
+              static_cast<ScreenCapturerLinux*>(screen_capturer_);
+          active_linux_capturer && active_linux_capturer->IsWaylandPortalRunning()) {
+        active_linux_capturer->RequestWaylandRefreshFrame();
+      }
+#endif
+    }
+  } else {
+    notified_video_controllers_.clear();
+  }
 
 #if defined(__linux__) && !defined(__OHOS__)
   if (owner_.screen_capturer_is_started_) {

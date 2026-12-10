@@ -1092,6 +1092,13 @@ void ScreenCapturerWayland::DeliverPendingFrame() {
   requeue();
   if (result != 0) return;
 
+  {
+    std::lock_guard<std::mutex> lock(last_frame_mutex_);
+    last_nv12_ = nv12_;
+    last_nv12_width_ = even_width;
+    last_nv12_height_ = even_height;
+  }
+
   if (callback_) {
     const std::string stream_id = MakeDisplayStreamId(0);
     callback_(nv12_.data(), static_cast<int>(nv12_.size()), even_width,

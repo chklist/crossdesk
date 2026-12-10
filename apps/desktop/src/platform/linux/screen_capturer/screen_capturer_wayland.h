@@ -19,6 +19,7 @@ struct pw_thread_loop;
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +52,10 @@ class ScreenCapturerWayland : public ScreenCapturer {
   int ResetToInitialMonitor() override;
 
   std::vector<DisplayInfo> GetDisplayInfoList() override;
+  bool IsRunning() const { return running_.load(std::memory_order_acquire); }
+  void RequestRefreshFrame() {
+    refresh_frame_requested_.store(true, std::memory_order_release);
+  }
 
  private:
   bool CheckPortalAvailability() const;
@@ -70,6 +75,7 @@ class ScreenCapturerWayland : public ScreenCapturer {
   void ClosePortalSession();
   void HandlePipeWireBuffer();
   void DeliverPendingFrame();
+  void EmitCachedFrame();
   void UpdateDisplayGeometry(int width, int height);
 
  private:
@@ -83,6 +89,7 @@ class ScreenCapturerWayland : public ScreenCapturer {
   std::atomic<bool> pipewire_format_ready_{false};
   std::atomic<int64_t> pipewire_stream_start_ms_{0};
   std::atomic<int64_t> pipewire_last_frame_ms_{0};
+  std::atomic<bool> refresh_frame_requested_{false};
   int initial_monitor_index_ = 0;
   std::atomic<bool> show_cursor_{true};
   std::atomic<int> fps_{60};
@@ -125,6 +132,10 @@ class ScreenCapturerWayland : public ScreenCapturer {
   std::unique_ptr<LinuxCursorThemeMatcher> cursor_theme_matcher_;
 
   std::vector<uint8_t> nv12_;
+  std::mutex last_frame_mutex_;
+  std::vector<uint8_t> last_nv12_;
+  int last_nv12_width_ = 0;
+  int last_nv12_height_ = 0;
 };
 
 }  // namespace crossdesk

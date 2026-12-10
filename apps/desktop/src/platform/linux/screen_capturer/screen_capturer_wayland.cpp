@@ -12,6 +12,7 @@
 #include <cstring>
 #include <thread>
 
+#include <display_stream_id.h>
 #include "linux_cursor_shape.h"
 #include "platform.h"
 #include "rd_log.h"
@@ -92,6 +93,12 @@ int ScreenCapturerWayland::Init(const int fps, cb_desktop_data cb) {
 int ScreenCapturerWayland::Destroy() {
   Stop();
   nv12_.clear();
+  {
+    std::lock_guard<std::mutex> lock(last_frame_mutex_);
+    last_nv12_.clear();
+    last_nv12_width_ = 0;
+    last_nv12_height_ = 0;
+  }
   display_info_list_.clear();
   callback_ = nullptr;
   return 0;
@@ -101,11 +108,21 @@ int ScreenCapturerWayland::Start(bool show_cursor) {
   if (running_) {
     return 0;
   }
+  if (thread_.joinable()) {
+    thread_.join();
+  }
 
   show_cursor_ = show_cursor;
   cursor_metadata_enabled_ = false;
   cursor_metadata_seen_ = false;
   cursor_metadata_missing_buffers_ = 0;
+  refresh_frame_requested_.store(false, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(last_frame_mutex_);
+    last_nv12_.clear();
+    last_nv12_width_ = 0;
+    last_nv12_height_ = 0;
+  }
   // Claim the native cursor source before portal negotiation. Unknown data
   // must not fall through to an unrelated XWayland cursor while we wait.
   PublishSharedCursorState(CursorRenderMode::unknown, RemoteCursorShape::none);
@@ -206,9 +223,11 @@ void ScreenCapturerWayland::Run() {
       const bool first_frame_timeout = stream_start > 0 && format_ready &&
                                        last_frame == 0 &&
                                        (now - stream_start) > 4000;
-      const bool frame_stall = last_frame > 0 && (now - last_frame) > 5000;
 
-      if (format_timeout || first_frame_timeout || frame_stall) {
+      // Wayland/PipeWire screencast is damage-driven: a static desktop produces
+      // no new buffers while healthy. Only recover when negotiation or the
+      // initial frame stalls; actual stream errors are handled via state_changed.
+      if (format_timeout || first_frame_timeout) {
         if (recovery_index + 1 >=
             static_cast<int>(sizeof(kRecoveryConfigs) /
                              sizeof(kRecoveryConfigs[0]))) {
@@ -222,9 +241,7 @@ void ScreenCapturerWayland::Run() {
 
         ++recovery_index;
         const char* reason =
-            format_timeout
-                ? "format-timeout"
-                : (first_frame_timeout ? "first-frame-timeout" : "frame-stall");
+            format_timeout ? "format-timeout" : "first-frame-timeout";
         const auto& config = kRecoveryConfigs[recovery_index];
         LOG_WARN(
             "Wayland capture stalled ({}) - retrying PipeWire only, "
@@ -246,6 +263,9 @@ void ScreenCapturerWayland::Run() {
           running_ = false;
           break;
         }
+      } else if (refresh_frame_requested_.exchange(false,
+                                                   std::memory_order_acq_rel)) {
+        EmitCachedFrame();
       }
     }
 
@@ -258,6 +278,26 @@ void ScreenCapturerWayland::Run() {
   }
   ClosePortalSession();
   CleanupDbus();
+}
+
+void ScreenCapturerWayland::EmitCachedFrame() {
+  std::vector<uint8_t> frame_copy;
+  int width = 0;
+  int height = 0;
+  {
+    std::lock_guard<std::mutex> lock(last_frame_mutex_);
+    if (last_nv12_.empty() || last_nv12_width_ <= 0 || last_nv12_height_ <= 0) {
+      return;
+    }
+    frame_copy = last_nv12_;
+    width = last_nv12_width_;
+    height = last_nv12_height_;
+  }
+  if (callback_) {
+    const std::string stream_id = MakeDisplayStreamId(0);
+    callback_(frame_copy.data(), static_cast<int>(frame_copy.size()), width,
+              height, stream_id.c_str(), nullptr);
+  }
 }
 
 }  // namespace crossdesk
