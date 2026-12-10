@@ -975,14 +975,15 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
       const int portal_height = wayland_portal_space_height_ > 0
                                     ? wayland_portal_space_height_
                                     : height;
-      const double abs_x = norm_x * static_cast<double>(portal_width);
-      const double abs_y = norm_y * static_cast<double>(portal_height);
-      const double max_x =
-          std::nextafter(static_cast<double>(portal_width), 0.0);
-      const double max_y =
-          std::nextafter(static_cast<double>(portal_height), 0.0);
+      const double abs_x = norm_x * static_cast<double>(width);
+      const double abs_y = norm_y * static_cast<double>(height);
+      const double max_x = std::nextafter(static_cast<double>(width), 0.0);
+      const double max_y = std::nextafter(static_cast<double>(height), 0.0);
       const double send_x = std::clamp(abs_x, 0.0, std::max(max_x, 0.0));
       const double send_y = std::clamp(abs_y, 0.0, std::max(max_y, 0.0));
+      const bool outside_portal_bounds =
+          (portal_width > 0 && send_x >= static_cast<double>(portal_width)) ||
+          (portal_height > 0 && send_y >= static_cast<double>(portal_height));
       const bool can_use_relative = last_display_index_ == display_index &&
                                     last_norm_x_ >= 0.0 && last_norm_y_ >= 0.0;
       const double rel_dx =
@@ -999,14 +1000,42 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
       };
 
       auto try_relative_fallback = [&]() -> bool {
-        if (require_absolute || !can_use_relative) {
+        // Under fractional scaling, compositors such as GNOME/Mutter scale
+        // NotifyPointerMotionAbsolute in physical pixels (width x height) but
+        // bounds-check against logical portal_space (portal_width x
+        // portal_height), rejecting the right/bottom edge with Invalid position.
+        // Allow relative positioning there even for button events so clicks on
+        // top-right window controls are not dropped.
+        if (require_absolute && !outside_portal_bounds) {
           return false;
         }
-        if (std::abs(rel_dx) < 1e-6 && std::abs(rel_dy) < 1e-6) {
-          return false;
+        if (can_use_relative) {
+          if (std::abs(rel_dx) < 1e-6 && std::abs(rel_dy) < 1e-6) {
+            return require_absolute;
+          }
+          return NotifyWaylandPointerMotion(rel_dx, rel_dy);
         }
-        if (NotifyWaylandPointerMotion(rel_dx, rel_dy)) {
-          return true;
+        if (outside_portal_bounds && portal_width > 1 && portal_height > 1) {
+          const double anchor_x = std::clamp(
+              send_x, 0.0,
+              std::max(std::nextafter(static_cast<double>(portal_width), 0.0),
+                       0.0));
+          const double anchor_y = std::clamp(
+              send_y, 0.0,
+              std::max(std::nextafter(static_cast<double>(portal_height), 0.0),
+                       0.0));
+          if (NotifyWaylandPointerMotionAbsolute(stream, anchor_x, anchor_y)) {
+            const double rem_dx = (send_x - anchor_x) *
+                                  static_cast<double>(portal_width) /
+                                  static_cast<double>(width);
+            const double rem_dy = (send_y - anchor_y) *
+                                  static_cast<double>(portal_height) /
+                                  static_cast<double>(height);
+            if ((std::abs(rem_dx) < 1e-6 && std::abs(rem_dy) < 1e-6) ||
+                NotifyWaylandPointerMotion(rem_dx, rem_dy)) {
+              return true;
+            }
+          }
         }
         return false;
       };
@@ -1035,7 +1064,7 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
           LOG_INFO(
               "Wayland absolute pointer mode selected: pixel coordinates "
               "(pointer space {}x{})",
-              portal_width, portal_height);
+              width, height);
           return accept_motion();
         }
         if (try_relative_fallback()) {
