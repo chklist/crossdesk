@@ -138,9 +138,9 @@ class ConfigCenter {
   const char* section_ = "Settings";
 
   LANGUAGE language_ = LANGUAGE::SYSTEM;
-  std::atomic<bool> desktop_realtime_rate_control_{true};
+  std::atomic<bool> desktop_realtime_rate_control_{false};
   VIDEO_ENCODE_FORMAT video_encode_format_ = VIDEO_ENCODE_FORMAT::H264_H265;
-  static constexpr int kDefaultDirectStartBitrateBps = 2'500'000;
+  static constexpr int kDefaultDirectStartBitrateBps = 15'000'000;
   int direct_start_bitrate_bps_ = kDefaultDirectStartBitrateBps;
   static constexpr bool kDefaultDisableReceiverPaddingProbing = true;
   bool disable_receiver_padding_probing_ = kDefaultDisableReceiverPaddingProbing;

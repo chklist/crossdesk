@@ -161,7 +161,7 @@ int ConfigCenter::Load(LoadMode mode) {
   persist_config_migration |= ini_->Delete(section_, "screen_capture_method");
 
   desktop_realtime_rate_control_.store(ini_->GetBoolValue(
-      section_, "desktop_realtime_rate_control", ini_->GetBoolValue(section_, "nvenc_single_pass", true)));
+      section_, "desktop_realtime_rate_control", ini_->GetBoolValue(section_, "nvenc_single_pass", false)));
   if (ini_->Delete(section_, "nvenc_single_pass")) {
     ini_->SetBoolValue(section_, "desktop_realtime_rate_control", desktop_realtime_rate_control_.load());
     persist_config_migration = true;
@@ -178,6 +178,10 @@ int ConfigCenter::Load(LoadMode mode) {
   direct_start_bitrate_bps_ = ReadStartingBitrate(
       *ini_, section_, "direct_start_bitrate_bps", kDefaultDirectStartBitrateBps,
       &ini_->invalid_start_bitrates);
+  // Upgrade legacy 2.5 Mbps default on IP-direct LAN builds to avoid initial BWE collapse.
+  if (direct_start_bitrate_bps_ == 2'500'000) {
+    direct_start_bitrate_bps_ = kDefaultDirectStartBitrateBps;
+  }
   disable_receiver_padding_probing_ = ini_->GetBoolValue(
       section_, "disable_receiver_padding_probing",
       kDefaultDisableReceiverPaddingProbing);
