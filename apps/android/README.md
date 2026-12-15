@@ -116,20 +116,14 @@ Release 构建使用 `./gradlew :app:assembleRelease`，默认输出未签名 AP
 
 ## GitHub Actions
 
-[`Build Android`](../../.github/workflows/build-android.yml) 可在 Actions 页面单独手动运行；修改 Android、MiniRTC、共享协议或许可证资料的 Pull Request 也会触发。仓库原有的 [`Build and Release`](../../.github/workflows/build.yml) 在分支推送、标签推送及手动运行时调用同一工作流，`v` 标签发布会等待安卓构建及签名成功，并将已签名 Release APK 加入 GitHub Release 和现有下载服务器的产物集合。推送主仓库前，先确保它引用的 MiniRTC 提交已推送到子模块远程仓库，否则 CI 无法完成检出。
+[`Build Android`](../../.github/workflows/build-android.yml) 可手动运行，修改 Android、MiniRTC、共享协议或许可证资料的 PR 也会触发。单独构建只上传 Actions 产物。推送主仓库前，请先推送它引用的 MiniRTC 提交。
 
-单独发布使用 [`Release Mobile`](../../.github/workflows/release-mobile.yml)。先在仓库根目录运行 `python3 scripts/version.py set client <版本>` 同步全部客户端版本及各移动端构建号，检查并提交改动，再为该提交创建 `android-v<versionName>-YYYYMMDD` 标签，例如：
+在 `dev` 开发，发布前从仓库根目录运行 `python3 scripts/version.py set client <版本>`，检查并提交版本号和构建号改动。通过 PR 将 `dev` 合并到 `main`，等待这次 `main` 推送触发的 [`Build and Release`](../../.github/workflows/build.yml) 成功，再对该次构建的提交 SHA 创建并推送新标签。标签版本须与源码一致。
 
-```sh
-git tag android-v1.7.6-20261112
-git push origin android-v1.7.6-20261112
-```
+- 独立发布使用 `android-v<versionName>-YYYYMMDD`（如 `android-v1.7.6-20261112`）。[`Release Mobile`](../../.github/workflows/release-mobile.yml) 必须用下方[四项签名 Secrets](#release-签名) 签名并验证 APK，缺少配置或签名失败会阻止发布。重试时从 `main` 手动运行该工作流，将已有标签填入 `source_tag`。
+- 联合发布使用 `vX.Y.Z-YYYYMMDD` 或热修复标签 `vX.Y.Z-N-YYYYMMDD`。所有平台都要构建成功，默认不附 APK。如需附上已签名 APK，在 Actions 中将仓库变量 `CROSSDESK_SIGN_ANDROID` 设为 `true`，并配置同样的四项签名 Secrets。
 
-该标签只触发安卓构建，使用固定发布密钥签名并验证 Release APK 后，再发布到独立的 GitHub Release 和现有下载服务器。签名失败或缺少签名 Secrets 时停止发布，不回退到未签名 APK。标签版本必须与应用版本一致，日期必须有效。重试发布时，在 Actions 页面手动运行 `Release Mobile`，将已有标签填入 `source_tag`；即使从其他分支触发，也会检出该标签的源码。APK 的源码资料记录安卓标签及准确的应用、MiniRTC 提交。
-
-移动端独立发布保留桌面 `latest` 标签和 GitHub 的最新 Release 选择。APK 上传完成后，将服务器下载地址合并到共享 `https://version.crossdesk.cn/version.json` 的 `downloads.android-arm64`，并在该下载项中记录安卓版本和发布日期；保留顶层桌面版本信息和其他平台的下载项。下载服务器上传保留其他平台文件，复用仓库已有的 `SERVER_HOST`、`SERVER_USER`、`SERVER_KEY` Secrets。普通桌面版本标签仍通过 `Build and Release` 发布全部平台并更新各平台下载项；所有发布任务更新版本文件时使用同一队列。单独运行 `Build Android` 仍只上传 Actions 构建产物。
-
-已有 Release 需要补传服务器或刷新下载信息时，可手动运行 `Update version.json from Release` 并填写已有 `source_tag`，无需重新构建。
+默认只为版本标签创建正式 GitHub Release，不强推 `latest` 标签。服务器上传和 `version.json` 更新默认关闭。配置 `SERVER_HOST`、`SERVER_USER`、`SERVER_KEY` 后，将仓库变量 `CROSSDESK_DEPLOY_SERVER` 设为 `true` 可启用部署。独立发布会更新 `downloads.android-arm64`，保留其他平台的记录。需要补传时，从 `main` 手动运行 `Update version.json from Release` 并填写已有的 `source_tag`。
 
 工作流使用 Ubuntu 24.04、JDK 17、Python 3.13、SDK 36、Build Tools 36.0.0、NDK r28c，并使用最低支持的 Xmake 3.1.1 验证构建；本地允许使用更新的 Xmake。Gradle 使用工程内的 Wrapper，原生构建器沿用 PC 端的 Xmake 仓库选择方式。SDK/NDK 使用独立目录缓存，按宿主系统、架构和工具链版本区分；命中缓存时跳过 SDK 安装，未命中时在安装完成后立即保存，即使后续 APK 构建失败，下次也可复用。Xmake 可执行环境和 pip 下载也有各自的缓存；Ubuntu 系统工具只安装缺失项。
 
@@ -139,7 +133,7 @@ CI 构建和打包 Debug、Release APK，校验包名、`versionName` / `version
 
 统一 `v*` 发布将版本和可选热修复编号写入 APK 的 `versionName`，供应用展示版本和检查更新。产物文件名另含构建日期。例如，`v1.6.1-20261010` 对应包内版本 `1.6.1`，`v1.6.1-2-20261010` 对应 `1.6.1-2`。分支构建和独立 `android-v*` 发布使用 `gradle.properties` 中的版本，独立发布会检查标签与配置一致。构建日期采用上海时区；带日期的版本标签沿用标签中的日期，与 iOS 一致。Actions 提供：
 
-- `crossdesk-android-arm64-<版本>.apk`：已签名 Release APK，独立安卓发布和全平台标签发布收集此 APK，可直接安装。
+- `crossdesk-android-arm64-<版本>.apk`：已签名 Release APK，可直接安装。独立安卓发布始终附上此文件，联合发布仅在启用签名时附上。
 - `crossdesk-android-arm64-unsigned-<版本>.apk`：构建工作流的中间产物，也可用于自行签名和验证修改后的构建。
 - `crossdesk-android-arm64-debug-<版本>.apk`：可安装的调试应用，保留 14 天。
 
@@ -149,7 +143,7 @@ Debug APK 使用每次运行的临时调试证书，可能无法覆盖手机上�
 
 [`Sign Android Release`](../../.github/workflows/sign-android.yml) 在独立 job 中签名，不检出或执行应用源码。构建 job 和 Pull Request 构建不接收发布密钥。签名 job 使用 Build Tools 36.0.0，先执行 `zipalign -P 16`，再通过环境变量向 `apksigner` 提供密码，验证签名和 16 KB 对齐后上传已签名 APK。临时密钥库在步骤结束时清理，产物中不包含密钥或密码。
 
-首次发布前，在仓库 Settings → Secrets and variables → Actions 配置：
+首次签名发布前，在仓库 Settings → Secrets and variables → Actions 中配置以下四项 Secrets。
 
 | Secret | 内容 |
 | --- | --- |
@@ -168,13 +162,13 @@ keytool -genkeypair -storetype PKCS12 -keystore /path/outside/repo/crossdesk-rel
 PKCS12 使用同一个密钥库和私钥密码，将它配置到两个密码 Secrets。可用 `gh secret set` 从标准输入写入 Secrets，避免把密码放进命令行参数。macOS 上传密钥库示例：
 
 ```sh
-base64 -i /path/outside/repo/crossdesk-release.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo kunkundi/crossdesk
-gh secret set ANDROID_KEYSTORE_PASSWORD --repo kunkundi/crossdesk
-gh secret set ANDROID_KEY_ALIAS --repo kunkundi/crossdesk
-gh secret set ANDROID_KEY_PASSWORD --repo kunkundi/crossdesk
+base64 -i /path/outside/repo/crossdesk-release.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo chklist/crossdesk
+gh secret set ANDROID_KEYSTORE_PASSWORD --repo chklist/crossdesk
+gh secret set ANDROID_KEY_ALIAS --repo chklist/crossdesk
+gh secret set ANDROID_KEY_PASSWORD --repo chklist/crossdesk
 ```
 
-后续版本沿用这些 Secrets，不能在每次构建时生成新密钥，也不能将密钥或密码提交到 Git。已有未签名安卓 Release 可单独运行 `Sign Android Release` 并填写其 `source_tag`，无需重新构建；该手动任务只上传已签名 Actions 产物，不修改已发布 Release。普通发布流程会自动签名、上传下载服务器，并将 `downloads.android-arm64` 指向已签名 APK。旧 Release 同时保留已签名和未签名 APK 时，版本文件优先选择相同版本的已签名文件。
+后续版本沿用这些 Secrets，不能在每次构建时生成新密钥，也不能将密钥或密码提交到 Git。已有未签名安卓 Release 可单独运行 `Sign Android Release` 并填写其 `source_tag`，无需重新构建；该手动任务只上传已签名 Actions 产物，不修改已发布 Release。旧 Release 同时保留已签名和未签名 APK 时，版本文件优先选择相同版本的已签名文件。
 
 ## 使用与连接安全
 

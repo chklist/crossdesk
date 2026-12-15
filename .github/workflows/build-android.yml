@@ -10,6 +10,11 @@ on:
         default: "0"
   workflow_call:
     inputs:
+      source_sha:
+        description: "Verified source commit for a standalone mobile release."
+        required: false
+        type: string
+        default: ""
       source_tag:
         description: "Existing source tag for a standalone Android release."
         required: false
@@ -59,7 +64,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
-          ref: ${{ inputs.source_tag || github.ref }}
+          ref: ${{ inputs.source_sha || github.sha }}
           submodules: recursive
           persist-credentials: false
 

@@ -16,11 +16,23 @@ permissions:
 
 jobs:
   prepare:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
       dry_run: ${{ steps.release.outputs.dry_run }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release tag against main
+        if: github.event_name == 'push' || !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/verify_release.py mcp
       - uses: actions/setup-node@v6
         with:
           node-version: 24

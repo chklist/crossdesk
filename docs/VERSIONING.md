@@ -2,6 +2,33 @@
 
 [返回首页](../README_ZH.md) · [自行构建](BUILD.md)
 
+## 从 dev 发布到 main
+
+1. 日常修改提交到默认分支 `dev`。每次推送运行 `Development checks`，检查组件版本并测试发布脚本和桌面启动器。需要提前打包时可在 Actions 手动运行 `Build and Release`，分支构建只上传产物。
+2. 发布前在 `dev` 上更新 [发布说明](../apps/desktop/resources/release-notes.json)。在仓库根目录运行 `python3 scripts/version.py bump client patch` 升级客户端版本，或用下文的 `set client` 指定版本。执行 `python3 scripts/version.py check`，提交并推送改动。
+3. 发起同仓库 `dev` → `main` 的 PR。通过 `Development checks` 后合并，等待 **main 上由 push 触发的 Build and Release** 成功。合并只会构建，发布需要另推标签。
+4. 对已验证的 `main` 提交创建带日期的标签。以下示例可在 `dev` 工作区执行。确认输出的提交与成功构建的提交一致，并将示例版本和日期换成本次发布值。
+
+```sh
+git fetch origin main
+git log -1 --oneline origin/main
+git tag -a v1.7.9-20261216 origin/main -m "Release v1.7.9-20261216"
+git push origin refs/tags/v1.7.9-20261216
+```
+
+[发布校验](../.github/scripts/verify_release.py)要求标签指向 `main` 历史中**同一提交**的成功构建。仅通过 PR 或手动构建无法发布。如果标签推送过早，等待主分支构建成功后重跑失败的标签工作流即可。不要移动已发布的标签。
+
+| 标签 | 用途 | 需要通过的 main 构建 |
+| --- | --- | --- |
+| `vX.Y.Z-YYYYMMDD` | 客户端正式版，数字版本须与源码一致 | Build and Release |
+| `vX.Y.Z-N-YYYYMMDD` | 同版本热修，N 为 1–9999，不能以 0 开头 | Build and Release |
+| `ios-vX.Y.Z-YYYYMMDD`、`android-vX.Y.Z-YYYYMMDD` | 移动端独立发布 | Build and Release |
+| `cli-vVERSION`、`mcp-vVERSION` | 独立 npm 发布，仍受原有仓库白名单和 npm 授权限制 | 对应 CLI 或 MCP 构建 |
+
+联合发布默认创建一个带版本号的 GitHub Release，包含 Windows、macOS、Linux 安装包和未签名的 iOS 压缩包。Android 始终参与构建验证。要随版本发布 APK，先配置 [Android 签名密钥](../apps/android/README.md#release-签名)，再将仓库 Actions 变量 `CROSSDESK_SIGN_ANDROID` 设为 `true`。启用后签名失败会阻止发布。独立 Android 发布始终要求签名。
+
+默认不上传到外部服务器。仅在已配置 `SERVER_HOST`、`SERVER_USER`、`SERVER_KEY` 并确认有权维护 `downloads.crossdesk.cn` 和 `version.crossdesk.cn` 时启用 `CROSSDESK_DEPLOY_SERVER=true`。更新清单签名见 [更新指南](UPDATER.md#发布密钥)。
+
 ## 查看已安装版本
 
 桌面端打开 **菜单 → 关于**，移动端打开 **设置 → 关于**。反馈问题时同时提供控制端和被控端的版本；使用 CLI 或 MCP 时，还应提供工具包版本。
@@ -27,7 +54,7 @@ python3 scripts/version.py check
 
 `check` 校验版本格式、移动端构建号、重复字段和分组版本一致性。发现不一致时返回非零退出码并指出组件；用 `set client <版本>` 统一客户端，用 `set cli <版本>` 或 `set mcp <版本>` 统一 CLI、MCP、DSH 及原生依赖。单独检查任一客户端都会检查全部客户端；`check cli` 和 `check mcp` 也都会检查整个工具分组。
 
-`Check component versions` GitHub Action 在 push、PR 和手动运行时执行全部检查。各构建及 npm 发布工作流也会检查对应分组，不一致时停止。版本脚本不查询 npm 或应用商店；正式发布仍使用对应工作流的发布前检查。
+`Check component versions` 工作流在推送到 `dev` 或 `main`、以这两个分支为目标的 PR 和手动运行时执行检查。各构建及 npm 发布工作流也会检查对应分组，不一致时停止。版本脚本不查询 npm 或应用商店。
 
 ## 可管理的组件
 

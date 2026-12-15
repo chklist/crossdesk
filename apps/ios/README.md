@@ -205,10 +205,8 @@ and bundle validation** below.
 
 [`Build iOS`](../../.github/workflows/build-ios.yml) can run independently from
 the Actions page. Pull requests changing the iOS app, MiniRTC, shared wire code
-or relevant build configuration also trigger it. The main
-[`Build and Release`](../../.github/workflows/build.yml) workflow calls the same
-workflow on branch/tag pushes and manual runs, and waits for its result before
-publishing a version-tag release.
+or relevant build configuration also trigger it. Standalone builds only upload
+Actions artifacts.
 
 The workflow builds with the minimum supported Xmake version (3.1.1) and retains
 the pinned Xcode/SDK, dependency cache, native input validation, unsigned arm64
@@ -222,42 +220,31 @@ date and optional hotfix suffix as the desktop packages, and the app's
 Branch builds and independent `ios-v*` releases use the iOS target's
 `MARKETING_VERSION`. Dated tags provide the build date; otherwise the date uses
 the Asia/Shanghai timezone.
-The main workflow collects this same ZIP for GitHub Releases and the download
-server. Standalone `Build iOS` runs only upload the build artifact.
 
-For an independent release, use the
-[`Release Mobile`](../../.github/workflows/release-mobile.yml) workflow. Desktop,
-Android, iOS and HarmonyOS share the same client release version while mobile
-build numbers remain independent. From the repository root, run
-`python3 scripts/version.py set client <version>` to update all clients,
-then commit the changes and tag that commit with
-`ios-v<marketing-version>-YYYYMMDD`, for example:
+Develop on `dev`. Before release, run `python3 scripts/version.py set client <version>`
+from the repository root and commit the shared client version and mobile build
+numbers. Merge `dev` into `main` through a pull request. Wait for
+[`Build and Release`](../../.github/workflows/build.yml) to succeed on that
+`main` push, then create and push a new tag on the exact commit SHA it built.
 
-```sh
-git tag ios-v1.7.6-20261112
-git push origin ios-v1.7.6-20261112
-```
+- For iOS only, use `ios-v<marketing-version>-YYYYMMDD` (e.g. `ios-v1.7.6-20261112`).
+  [`Release Mobile`](../../.github/workflows/release-mobile.yml) checks the version
+  against the iOS target and publishes the unsigned ZIP. To retry, run the
+  workflow manually from `main` and enter the existing tag in `source_tag`.
+- Combined `vX.Y.Z-YYYYMMDD` and `vX.Y.Z-N-YYYYMMDD` releases require all platform
+  builds to pass and include the iOS ZIP. They omit the APK by default. To
+  include it, set the repository variable `CROSSDESK_SIGN_ANDROID` to `true`
+  and configure the [four Android signing secrets](../android/README.md#release-签名).
+  Independent `android-v*` releases always require signing.
 
-The tag starts only the iOS build and publishes its unsigned ZIP to a dedicated
-GitHub Release and the existing download server. The tag version must match the
-iOS target, and its date must be valid. To retry a release, run `Release Mobile`
-manually and enter the existing tag in `source_tag`; it builds that tag's source
-even when the workflow is dispatched from a different branch. Source metadata
-records the iOS tag and exact application/MiniRTC commits.
-
-Mobile releases keep the desktop `latest` tag and GitHub's latest release
-selection unchanged. After uploading the ZIP, the workflow merges its server
-URL, version and release date into `downloads.ios-arm64` in the shared
-`https://version.crossdesk.cn/version.json`.
-This entry describes the unsigned download artifact; the iOS app checks the
-App Store listing for its own updates instead.
-Top-level desktop version information and other platforms' entries are retained.
-Uploads preserve other platforms' files and use the existing `SERVER_HOST`,
-`SERVER_USER` and `SERVER_KEY` repository secrets. Regular desktop version tags
-still publish all platforms and update their download entries through
-`Build and Release`. All publishing jobs share one queue when updating the manifest.
-To upload an existing release and refresh its download metadata without rebuilding,
-run `Update version.json from Release` with its existing `source_tag`.
+By default, publishing creates a stable GitHub Release for the version tag only.
+It never force-pushes a `latest` tag. Server uploads and `version.json` updates
+are disabled unless the repository variable `CROSSDESK_DEPLOY_SERVER` is `true`.
+Deployment uses the `SERVER_HOST`, `SERVER_USER` and `SERVER_KEY` secrets.
+An independent iOS release updates `downloads.ios-arm64` and preserves other
+platforms' entries. To refresh an existing release without rebuilding, run
+`Update version.json from Release` from `main` with its `source_tag`.
+The iOS app checks the App Store listing for updates.
 
 No Apple signing secrets are needed. Sign the app yourself before installing
 it on a device. Push any referenced MiniRTC commit before the parent repository
