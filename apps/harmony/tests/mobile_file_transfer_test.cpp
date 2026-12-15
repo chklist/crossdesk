@@ -49,6 +49,33 @@ int main() {
     fresh.Receive(chunks[0].data(),chunks[0].size());
     assert(received!=previous && std::filesystem::exists(previous) && std::filesystem::exists(received));
   }
+  // Check the shared receiver through a complete transfer, including its ACK.
+  const auto check_name = [&](const std::string& wire_name, const std::string& expected) {
+    chunks.clear();
+    acks.clear();
+    complete = false;
+    received.clear();
+    { std::ofstream out(staged, std::ios::binary); out << "test"; }
+    assert(sender.Start(staged, wire_name));
+    assert(sender.Pump() && chunks.size() == 1);
+    assert(receiver.Receive(chunks.front().data(), chunks.front().size()));
+    assert(std::filesystem::path(received).filename().string() == expected);
+    assert(std::filesystem::file_size(received) == 4);
+    assert(acks.size() == 1);
+    sender.Ack(acks.front().data(), acks.front().size());
+    assert(complete && !sender.Sending());
+  };
+  // Invalid lead/continuation bytes, overlong encodings, surrogates and truncation.
+  for (const char* invalid : {"\xFF.txt", "\xC2X", "\xC0\xAF.txt", "\xE0\x80\xAF.txt",
+                              "\xED\xA0\x80.txt", "\xF4\x90\x80\x80.txt", "\xE2\x82"})
+    check_name(invalid, "received_file");
+  // Windows reserves these names even with extensions or superscript digits.
+  for (const char* device : {"NUL", "nul.", "NUL ", "NUL .txt", "dir\\con.txt",
+                             "AUX", "PrN", "CONIN$", "conout$", "COM1", "LPT9",
+                             "COM¹.txt", "lpt²", "Com³"})
+    check_name(device, "received_file");
+  for (const char* normal : {"COM10.txt", "LPT0", "report.aux", "报告-😀.txt"})
+    check_name(normal, normal);
   std::filesystem::remove_all(root);
   std::cout << "PASS: shared Android/Harmony file transfer, reordered chunks, safe names, duplicate rejection, timeout cleanup and empty files\n";
 }
