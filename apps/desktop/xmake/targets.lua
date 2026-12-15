@@ -694,7 +694,8 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/gui/application/portable_service_integration.cpp")
             add_includedirs("apps/desktop/src/platform/common/gui",
                 "apps/desktop/src/platform/windows/gui/tray")
-            add_includedirs("apps/desktop/src/platform/windows/service")
+            add_includedirs("apps/desktop/src/platform/windows/service",
+                "apps/desktop/src/platform/windows/screen_capturer")
         elseif is_os("macosx") then
             add_files("apps/desktop/resources/macos/crossdesk.icns",
                 "apps/desktop/resources/macos/status_item.svg",
@@ -730,7 +731,7 @@ function setup_targets()
         target("windows_hdr_capture")
             set_kind("static")
             add_files("apps/desktop/src/platform/windows/screen_capturer/hdr_capture.cpp")
-            add_includedirs("apps/desktop/src/platform/windows/screen_capturer", {public = true})
+            add_includedirs("apps/desktop/src/platform/windows/screen_capturer")
             add_syslinks("d3dcompiler", "d3d11", "dxgi", "user32", {public = true})
 
         target("wgc_plugin")
