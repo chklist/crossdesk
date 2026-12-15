@@ -49,7 +49,7 @@ xmake b crossdesk
 
 The installer is written to `apps/desktop/scripts/windows/crossdesk-win-x86-v1.7.8.exe`. For the x64 installer, use `x64` in both architecture arguments. See the [Windows packaging script](../apps/desktop/scripts/windows/pkg.ps1) and [CI workflow](../.github/workflows/build.yml) for the full process. Manual deployment must retain the runtime libraries, both service helpers and the `usbmmidd_v2` driver folder (copied into the output directory by xmake after the build); see [Windows Service](../README.md#windows-service).
 
-After a portable build, use `pkg.ps1 -Arch x86 -Version v1.7.8 -Portable` to create the ZIP. The build workflow uploads installers and portable ZIPs for both x86 and x64. Only x64 enables CUDA. Desktop version tags publish all four files to GitHub Releases and the download server and update `version.json`.
+After a portable build, use `pkg.ps1 -Arch x86 -Version v1.7.8 -Portable` to create the ZIP. The build workflow uploads installers and portable ZIPs for both x86 and x64. Only x64 enables CUDA. Desktop version tags publish all four files to GitHub Releases. Set `CROSSDESK_DEPLOY_SERVER=true` to also update the download server and `version.json`.
 
 The manual `sign_windows_test` option submits both installers for test signing. Before using it for both architectures, sync the SignPath project's artifact configuration with the [repository XML](../apps/desktop/scripts/windows/signpath-installer.xml) so it accepts the `arch` and `version` parameters.
 
@@ -113,7 +113,7 @@ Set `CROSSDESK_MACOS_KEYCHAIN` to use a custom keychain containing both signing 
 
 ### Signing and notarization in GitHub Actions
 
-The [Build and Release workflow](../.github/workflows/build.yml) automatically signs, notarizes and staples macOS installers for `v*` release tags. Manual runs can enable `sign_macos`; ordinary branch pushes and unchecked manual runs retain ad-hoc signing. Each architecture is processed on its own runner. Signed builds upload their normal artifacts only after notarization and Gatekeeper verification succeed; missing secrets or notarization failures block publication.
+The [Build and Release workflow](../.github/workflows/build.yml) signs, notarizes and staples macOS installers when a manual run enables `sign_macos`. Version tags and regular branch builds use ad-hoc signing. Each architecture is processed on its own runner. Signed builds upload their normal artifacts only after notarization and Gatekeeper verification succeed; missing secrets or notarization failures block publication.
 
 In **Keychain Access → My Certificates**, export the `Developer ID Application` and `Developer ID Installer` identities **with their private keys** into two `.p12` files, using the same export password for both. A `.cer` file alone is insufficient. Keep these files outside the repository, for example `~/Downloads/crossdesk-application.p12` and `~/Downloads/crossdesk-installer.p12`.
 
@@ -137,7 +137,7 @@ base64 -i "$HOME/Downloads/crossdesk-installer.p12" | pbcopy
 
 Your local `crossdesk-notary` profile does not synchronize to GitHub runners. The workflow recreates it in a temporary keychain, selects valid identities matching the team ID, allows signing tools to access only those imported keys without interactive prompts, and deletes signing/notarization credentials at the end of the job. No extra keychain password secret or provisioning profile is required for the current Developer ID distribution setup.
 
-After committing and pushing the workflow and supporting scripts, first run it manually with `desktop_version` set and `sign_macos` enabled. Confirm that `Notarize and staple macOS installer` succeeds for both ARM64 and Intel before pushing a release tag.
+After committing and pushing the workflow and supporting scripts, first run it manually with `desktop_version` set and `sign_macos` enabled. Confirm that `Notarize and staple macOS installer` succeeds for both ARM64 and Intel. A version tag starts a separate build and does not reuse these manually signed packages.
 
 CI waits up to 60 minutes for notarization. If Apple is still processing, the job fails and blocks publication, while preserving `macos-pending-notarization-*` installer artifacts and `macos-notarization-*` JSON diagnostics for 14 days. Download them and use the saved submission ID as described above to resume checking and staple the package without uploading it again. Pending artifacts are not completed notarized releases.
 
@@ -372,4 +372,4 @@ The native controller is a separate Gradle project in `apps/android`, targeting 
 
 [Android CI](../.github/workflows/build-android.yml) runs on relevant pull requests, from the main workflow, or manually. It uploads a Debug APK signed with a temporary debug key and an unsigned Release APK. It checks the package name, version, arm64 architecture, 16 KB alignment, privacy policy, source metadata and Debug signature. Run lint, unit tests and device tests locally as needed.
 
-Both combined and standalone Android tag releases use the [signing workflow](../.github/workflows/sign-android.yml) to publish an installable Release APK. To install the unsigned CI artifact yourself, follow the [Release signing instructions](../apps/android/README.md#release-签名) first.
+Standalone Android releases and combined releases with `CROSSDESK_SIGN_ANDROID=true` use the [signing workflow](../.github/workflows/sign-android.yml) to publish an installable Release APK. To install the unsigned CI artifact yourself, follow the [Release signing instructions](../apps/android/README.md#release-签名) first.

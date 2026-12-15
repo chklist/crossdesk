@@ -2,19 +2,12 @@ name: Build and Release
 
 on:
   push:
-    branches:
-      - "**"
-      - "!ci/linux-build-image"
-    tags:
-      - "*"
-      - "!ios-v*"
-      - "!android-v*"
-      - "!cli-v*"
-      - "!mcp-v*"
+    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       desktop_version:
-        description: "Desktop version for branch builds, e.g. 1.7.2. Leave blank for the source version; tags use their own version."
+        description: "Desktop version for branch builds, e.g. 1.7.2. Leave blank for the source version."
         required: false
         type: string
       patch:
@@ -34,7 +27,7 @@ on:
 
 permissions:
   actions: read
-  contents: write
+  contents: read
 
 env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -45,60 +38,49 @@ env:
 jobs:
   prepare-version:
     name: Resolve desktop version
+    # Only a new tag push can publish. Manual runs are for branch builds.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+      (github.event_name == 'push' && !github.event.deleted &&
+        (github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && github.event.created)))
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      release_tag: ${{ steps.release.outputs.tag }}
     # Resolve the date once for every desktop build and the release job.
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check shared client version
         run: python3 scripts/version.py check client
+      - name: Verify release tag and successful main build
+        if: github.ref_type == 'tag'
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/verify_release.py desktop
       - name: Resolve desktop version
         id: version
         shell: bash
         env:
           PATCH_NUMBER: ${{ inputs.patch || '0' }}
         run: |
-          VERSION_REF="${GITHUB_REF##*/}"
-          if [[ "${GITHUB_REF}" == refs/heads/* ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            VERSION_NUM="$GITHUB_REF_NAME"
+          else
             VERSION_REF="${CROSSDESK_DESKTOP_VERSION:-$(python3 scripts/version.py show desktop --field version)}"
-            if [[ ! "${VERSION_REF}" =~ ^v?[0-9]+(\.[0-9]+){1,3}$ ]]; then
-              echo "::error::desktop_version must be a numeric version such as 1.7.2"
+            if [[ ! "$VERSION_REF" =~ ^v?[0-9]+(\.[0-9]+){1,3}$ || ! "$PATCH_NUMBER" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
+              echo "::error::Use a numeric desktop version and a patch number from 0 to 9999"
               exit 1
             fi
-          elif [[ -n "${CROSSDESK_DESKTOP_VERSION}" ]]; then
-            echo "::error::desktop_version is only supported for branch builds; tags determine release versions"
-            exit 1
+            VERSION_NUM="v${VERSION_REF#v}"
+            if [[ "$PATCH_NUMBER" != 0 ]]; then
+              VERSION_NUM+="-$PATCH_NUMBER"
+            fi
+            VERSION_NUM+="-$(TZ=Asia/Shanghai date +%Y%m%d)"
           fi
-          VERSION_BASE="${VERSION_REF#v}"
-          BUILD_DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
-
-          if [[ ! "${PATCH_NUMBER}" =~ ^[0-9]+$ ]]; then
-            PATCH_NUMBER=0
-          fi
-
-          if [[ "${VERSION_BASE}" =~ ^([0-9]+(\.[0-9]+){1,3})-([0-9]+)-([0-9]{8})$ ]]; then
-            VERSION_BASE="${BASH_REMATCH[1]}"
-            PATCH_NUMBER="${BASH_REMATCH[3]}"
-            BUILD_DATE="${BASH_REMATCH[4]}"
-          elif [[ "${VERSION_BASE}" =~ ^([0-9]+(\.[0-9]+){1,3})-([0-9]{8})-([0-9]+)$ ]]; then
-            VERSION_BASE="${BASH_REMATCH[1]}"
-            BUILD_DATE="${BASH_REMATCH[3]}"
-            PATCH_NUMBER="${BASH_REMATCH[4]}"
-          elif [[ "${VERSION_BASE}" =~ ^([0-9]+(\.[0-9]+){1,3})-([0-9]{8})$ ]]; then
-            VERSION_BASE="${BASH_REMATCH[1]}"
-            BUILD_DATE="${BASH_REMATCH[3]}"
-          elif [[ "${VERSION_BASE}" =~ ^([0-9]+(\.[0-9]+){1,3})-([0-9]+)$ && "${PATCH_NUMBER}" == "0" ]]; then
-            VERSION_BASE="${BASH_REMATCH[1]}"
-            PATCH_NUMBER="${BASH_REMATCH[3]}"
-          fi
-
-          if [[ "${PATCH_NUMBER}" != "0" ]]; then
-            VERSION_NUM="v${VERSION_BASE}-${PATCH_NUMBER}-${BUILD_DATE}"
-          else
-            VERSION_NUM="v${VERSION_BASE}-${BUILD_DATE}"
-          fi
-
           echo "version=${VERSION_NUM}" >> "$GITHUB_OUTPUT"
           echo "Desktop version: ${VERSION_NUM}"
 
@@ -396,8 +378,10 @@ jobs:
   # iOS (also available as a standalone workflow)
   build-ios:
     name: Build iOS
+    needs: prepare-version
     uses: ./.github/workflows/build-ios.yml
     with:
+      source_tag: ${{ needs.prepare-version.outputs.release_tag }}
       patch: ${{ inputs.patch || '0' }}
     permissions:
       contents: read
@@ -405,8 +389,10 @@ jobs:
   # Android (also available as a standalone workflow)
   build-android:
     name: Build Android
+    needs: prepare-version
     uses: ./.github/workflows/build-android.yml
     with:
+      source_tag: ${{ needs.prepare-version.outputs.release_tag }}
       patch: ${{ inputs.patch || '0' }}
     permissions:
       contents: read
@@ -554,8 +540,8 @@ jobs:
 
   sign-android:
     name: Sign Android release
-    needs: build-android
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare-version, build-android]
+    if: needs.prepare-version.outputs.release_tag != '' && vars.CROSSDESK_SIGN_ANDROID == 'true'
     uses: ./.github/workflows/sign-android.yml
     with:
       version: ${{ needs.build-android.outputs.version }}
@@ -567,7 +553,16 @@ jobs:
 
   release:
     name: Publish Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      actions: read
+      contents: write
+    if: >-
+      ${{ !cancelled() && needs.prepare-version.outputs.release_tag != '' &&
+      needs.build-linux.result == 'success' && needs.build-macos.result == 'success' &&
+      needs.build-ios.result == 'success' && needs.build-android.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      (needs.sign-android.result == 'success' ||
+       (vars.CROSSDESK_SIGN_ANDROID != 'true' && needs.sign-android.result == 'skipped')) }}
     needs: [prepare-version, build-linux, build-macos, build-ios, build-android, sign-android, build-windows]
     runs-on: ubuntu-latest
     concurrency:
@@ -577,6 +572,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Confirm the tag still points to the built commit
+        run: |
+          git fetch --no-tags origin "$GITHUB_REF"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
 
       - name: Download release artifacts
         uses: actions/download-artifact@v8
@@ -598,8 +598,7 @@ jobs:
           [iOS source, modification and rebuild instructions](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/apps/ios/README.md).
           The iOS archive also contains the exact source revision and third-party source catalog with archive checksums.
           [Android source and rebuild instructions](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/apps/android/README.md).
-          The Android arm64 Release APK is signed with the CrossDesk publishing key and can be installed directly.
-          It includes the exact application and MiniRTC revisions, license documents and native build recipes.
+          Only signed Android release builds are included. The iOS archive requires signing before installation.
 
           ## Linux packages
 
@@ -609,26 +608,38 @@ jobs:
           The packages replace each other and preserve user settings. Installation does not switch your default desktop or start a virtual session.
           [Linux setup and switching packages](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/HEADLESS_EN.md).
 
-          ## Code signing policy
-
-          Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
           EOF
 
-      - name: Rename artifacts
+      - name: Stage versioned packages
         env:
-          VERSION: ${{ needs.prepare-version.outputs.version }}
+          VERSION: ${{ needs.prepare-version.outputs.release_tag }}
+          IOS_VERSION: ${{ needs.build-ios.outputs.version }}
+          ANDROID_VERSION: ${{ needs.build-android.outputs.version }}
+          ANDROID_SIGNED: ${{ needs.sign-android.result == 'success' }}
         run: |
+          if [[ "$IOS_VERSION" != "$VERSION" || "$ANDROID_VERSION" != "$VERSION" ]]; then
+            echo "::error::Mobile artifact versions must match $VERSION"
+            exit 1
+          fi
           mkdir -p release
-          cp artifacts/crossdesk-macos-x64-${{ needs.prepare-version.outputs.version }}/* release/crossdesk-macos-x64-${{ needs.prepare-version.outputs.version }}.pkg
-          cp artifacts/crossdesk-macos-arm64-${{ needs.prepare-version.outputs.version }}/* release/crossdesk-macos-arm64-${{ needs.prepare-version.outputs.version }}.pkg
+          for ARCH in x64 arm64; do
+            PACKAGE="crossdesk-macos-${ARCH}-${VERSION}"
+            cp "artifacts/${PACKAGE}/${PACKAGE}.pkg" release/
+          done
           for ARCH in amd64 arm64; do
             for PACKAGE in crossdesk crossdesk-virtual-desktop-xfce; do
-              FILE="${PACKAGE}-linux-${ARCH}-${{ needs.prepare-version.outputs.version }}.deb"
-              cp "artifacts/crossdesk-linux-${ARCH}-${{ needs.prepare-version.outputs.version }}/${FILE}" "release/${FILE}"
+              FILE="${PACKAGE}-linux-${ARCH}-${VERSION}.deb"
+              cp "artifacts/crossdesk-linux-${ARCH}-${VERSION}/${FILE}" "release/${FILE}"
             done
           done
-          cp artifacts/crossdesk-ios-arm64-unsigned-${{ needs.build-ios.outputs.version }}/* release/crossdesk-ios-arm64-unsigned-${{ needs.build-ios.outputs.version }}.zip
-          cp artifacts/crossdesk-android-arm64-${{ needs.build-android.outputs.version }}/*.apk release/crossdesk-android-arm64-${{ needs.build-android.outputs.version }}.apk
+          IOS="crossdesk-ios-arm64-unsigned-${VERSION}"
+          cp "artifacts/${IOS}/${IOS}.zip" release/
+          if [[ "$ANDROID_SIGNED" == true ]]; then
+            APK="crossdesk-android-arm64-${VERSION}"
+            cp "artifacts/${APK}/${APK}.apk" release/
+          else
+            echo "APK omitted. Android release signing is disabled." >> "$GITHUB_STEP_SUMMARY"
+          fi
           for ARCH in x64 x86; do
             INSTALLER="crossdesk-win-${ARCH}-${VERSION}"
             PORTABLE="crossdesk-win-${ARCH}-portable-${VERSION}"
@@ -636,10 +647,13 @@ jobs:
             cp "artifacts/${PORTABLE}/${PORTABLE}.zip" "release/"
           done
 
-      - name: List release files
-        run: ls -lh release/
+          for FILE in release/*; do
+            test -s "$FILE" || { echo "::error::Empty package $FILE"; exit 1; }
+          done
+          ls -lh release/
 
       - name: Upload artifacts to server
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         uses: burnett01/rsync-deployments@5.2
         with:
           switches: -avzr --progress
@@ -650,12 +664,14 @@ jobs:
           remote_key: ${{ secrets.SERVER_KEY }}
 
       - name: Download current version.json
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         run: |
           curl --fail --silent --show-error --retry 3 --max-time 30 \
             -H 'Cache-Control: no-cache' \
             https://version.crossdesk.cn/version.json -o current-version.json
 
       - name: Verify public downloads and generate version.json for all platforms
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         env:
           RELEASE_TAG: ${{ needs.prepare-version.outputs.version }}
           CROSSDESK_UPDATE_PRIVATE_KEY: ${{ secrets.CROSSDESK_UPDATE_PRIVATE_KEY }}
@@ -668,28 +684,10 @@ jobs:
       - name: Upload to Versioned GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.prepare-version.outputs.version }}
-          # The pushed tag already determines the release source commit.
-          target_commitish: ${{ github.event.repository.default_branch }}
-          name: Release ${{ needs.prepare-version.outputs.version }}
-          draft: false
-          prerelease: false
-          files: release/*
-          generate_release_notes: false
-          body_path: ${{ runner.temp }}/release-notes.md
-
-      - name: Create or update 'latest' tag
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -f latest
-          git push origin latest --force
-
-      - name: Upload to GitHub Release (latest)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Latest Release
+          tag_name: ${{ needs.prepare-version.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: Release ${{ needs.prepare-version.outputs.release_tag }}
+          fail_on_unmatched_files: true
           draft: false
           prerelease: false
           files: release/*
@@ -697,6 +695,7 @@ jobs:
           body_path: ${{ runner.temp }}/release-notes.md
 
       - name: Upload version.json to server
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         uses: burnett01/rsync-deployments@5.2
         with:
           switches: -avzr

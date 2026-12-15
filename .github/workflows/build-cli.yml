@@ -2,8 +2,7 @@ name: CLI native builds and npm packages
 
 on:
   push:
-    branches: ["**"]
-    tags-ignore: ["cli-v*", "mcp-v*"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:

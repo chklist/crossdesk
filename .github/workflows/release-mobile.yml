@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       source_tag:
-        description: "Existing tag: ios-v0.0.1-20261002 or android-v0.1.0-20261002."
+        description: "Run from main with an existing tag such as ios-v0.0.1-20261002 or android-v0.1.0-20261002."
         required: true
         type: string
 
@@ -18,6 +18,12 @@ permissions:
 jobs:
   prepare:
     name: Validate mobile source tag
+    if: >-
+      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.source_tag != '')
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
       platform: ${{ steps.source.outputs.platform }}
@@ -31,26 +37,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve source tag
+      - name: Verify release tag against main
         id: source
-        shell: python
         env:
+          GH_TOKEN: ${{ github.token }}
           SOURCE_TAG: ${{ inputs.source_tag || github.ref_name }}
-        run: |
-          import datetime
-          import os
-          import re
-          import subprocess
-
-          tag = os.environ["SOURCE_TAG"]
-          match = re.fullmatch(r"(ios|android)-(v[0-9]+\.[0-9]+\.[0-9]+-([0-9]{8}))", tag)
-          if not match:
-              raise ValueError("Use an existing ios-v<app-version>-YYYYMMDD or android-v<app-version>-YYYYMMDD tag")
-          datetime.datetime.strptime(match[3], "%Y%m%d")
-          sha = subprocess.check_output(
-              ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
-          with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
-              stream.write(f"platform={match[1]}\ntag={tag}\nversion={match[2]}\nsha={sha}\n")
+        run: python3 .github/scripts/verify_release.py mobile
 
   build-ios:
     name: Build iOS release
@@ -58,6 +50,7 @@ jobs:
     if: needs.prepare.outputs.platform == 'ios'
     uses: ./.github/workflows/build-ios.yml
     with:
+      source_sha: ${{ needs.prepare.outputs.sha }}
       source_tag: ${{ needs.prepare.outputs.tag }}
 
   build-android:
@@ -66,6 +59,7 @@ jobs:
     if: needs.prepare.outputs.platform == 'android'
     uses: ./.github/workflows/build-android.yml
     with:
+      source_sha: ${{ needs.prepare.outputs.sha }}
       source_tag: ${{ needs.prepare.outputs.tag }}
 
   sign-android:
@@ -84,7 +78,9 @@ jobs:
   release:
     name: Publish mobile release
     needs: [prepare, build-ios, build-android, sign-android]
-    if: ${{ !cancelled() && (needs.build-ios.result == 'success' || needs.sign-android.result == 'success') }}
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          (needs.build-ios.result == 'success' || needs.sign-android.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -100,10 +96,18 @@ jobs:
     steps:
       - name: Checkout publishing scripts
         uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Verify release version
+      - name: Verify release source and version
         shell: bash
         run: |
+          if [[ "$(git rev-parse --verify "refs/tags/${SOURCE_TAG}^{commit}")" != "${SOURCE_SHA}" ]]; then
+            echo "Source tag ${SOURCE_TAG} changed during the build" >&2
+            exit 1
+          fi
           if [[ "${BUILD_VERSION}" != "${VERSION}" ]]; then
             echo "Source tag version ${VERSION} does not match the app version ${BUILD_VERSION}" >&2
             exit 1
@@ -136,6 +140,7 @@ jobs:
           EOF
 
       - name: Upload mobile artifact to download server
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         uses: burnett01/rsync-deployments@5.2
         with:
           switches: -avzr --progress
@@ -146,6 +151,7 @@ jobs:
           remote_key: ${{ secrets.SERVER_KEY }}
 
       - name: Download current version.json
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         shell: bash
         run: |
           curl --fail --silent --show-error --retry 3 --max-time 30 \
@@ -153,6 +159,7 @@ jobs:
             https://version.crossdesk.cn/version.json -o current-version.json
 
       - name: Verify public download and update mobile version.json
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         shell: bash
         env:
           RELEASE_NAME: ${{ env.PLATFORM == 'ios' && 'iOS' || 'Android' }} ${{ env.VERSION }}
@@ -166,9 +173,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.SOURCE_TAG }}
-          # prepare requires an existing tag; this does not move its source commit.
-          # Using the default branch lets GITHUB_TOKEN update older release metadata.
-          target_commitish: ${{ github.event.repository.default_branch }}
+          target_commitish: ${{ env.SOURCE_SHA }}
           name: ${{ env.PLATFORM == 'ios' && 'iOS' || 'Android' }} ${{ env.VERSION }}
           draft: false
           prerelease: false
@@ -179,6 +184,7 @@ jobs:
           body_path: ${{ runner.temp }}/mobile-release-notes.md
 
       - name: Upload version.json to server
+        if: vars.CROSSDESK_DEPLOY_SERVER == 'true'
         uses: burnett01/rsync-deployments@5.2
         with:
           switches: -avzr
@@ -190,5 +196,10 @@ jobs:
 
       - name: Summarize release
         shell: bash
+        env:
+          DEPLOY_SERVER: ${{ vars.CROSSDESK_DEPLOY_SERVER == 'true' }}
         run: |
-          echo "Published [${SOURCE_TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${SOURCE_TAG}), uploaded its ${PLATFORM} artifact to the download server, and updated version.json." >> "${GITHUB_STEP_SUMMARY}"
+          echo "Published [${SOURCE_TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${SOURCE_TAG}) on GitHub." >> "${GITHUB_STEP_SUMMARY}"
+          if [[ "${DEPLOY_SERVER}" == "true" ]]; then
+            echo "Uploaded the ${PLATFORM} artifact to the download server and updated version.json." >> "${GITHUB_STEP_SUMMARY}"
+          fi
