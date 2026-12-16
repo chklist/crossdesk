@@ -209,6 +209,8 @@ export global UiStrings {
     in-out property <string> swap-macos-ctrl-cmd-hint: "When controlling macOS, Ctrl sends Command and Win or Super sends Control.";
     in-out property <string> privacy-mode: "Privacy screen mode";
     in-out property <string> mute-local-audio: "Sound on controller only";
+    in-out property <string> capture-all-audio-outputs: "Capture all audio outputs";
+    in-out property <string> capture-all-audio-outputs-hint;
     in-out property <string> privacy-on-connect: "Privacy screen on connect";
     in-out property <string> lock-on-disconnect: "Lock screen on disconnect";
     in-out property <string> file-save-path: "File save path";
@@ -852,6 +854,8 @@ export component MainWindow inherits Window {
     // Show the preference on every platform; only adapted hosts can change it.
     in property <bool> mute-local-audio-available: false;
     in-out property <bool> mute-local-audio: false;
+    in property <bool> capture-all-audio-outputs-available: false;
+    in-out property <bool> capture-all-audio-outputs: false;
     in property <bool> privacy-setting-available: false;
     in-out property <bool> privacy-on-connect-enabled: false;
     in-out property <bool> privacy-local-unlock-allowed: true;
@@ -3310,6 +3314,7 @@ export component MainWindow inherits Window {
                         SettingsGroup {
                             title: GalleryStrings.texts[120];
                             rows: 6 + (root.privacy-setting-available ? 1 : 0) + (root.mute-local-audio-available ? 1 : 0)
+                                + (root.capture-all-audio-outputs-available ? 1 : 0)
                                 + (root.vb-cable-setup-visible ? 1 : 0)
                                 + (root.mac-permission-settings-visible ? 1 : 0)
                                 + (root.portable-service-settings-visible ? 1 : 0);
@@ -3321,6 +3326,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             if root.mute-local-audio-available: SettingsToggleRow { label: UiStrings.mute-local-audio; checked <=> root.mute-local-audio; }
+                            if root.capture-all-audio-outputs-available: SettingsHintToggleRow {
+                                label: UiStrings.capture-all-audio-outputs;
+                                checked <=> root.capture-all-audio-outputs;
+                                hover-changed(show, px, py) => {
+                                    root.update-toggle-hint(UiStrings.capture-all-audio-outputs-hint, show, px, py);
+                                }
+                            }
                             if root.vb-cable-setup-visible: SettingsRow {
                                 label: UiStrings.receive-microphone;
                                 label-reserve: cable-download.width + 24px;

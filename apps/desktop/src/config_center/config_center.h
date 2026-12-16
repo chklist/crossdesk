@@ -70,6 +70,10 @@ class ConfigCenter {
 #endif
   int SetMuteLocalAudio(bool enabled);
   bool IsMuteLocalAudio() const { return mute_local_audio_.load(); }
+#ifdef _WIN32
+  int SetCaptureAllAudioOutputs(bool enabled);
+  bool IsCaptureAllAudioOutputsEnabled() const { return capture_all_audio_outputs_.load(); }
+#endif
   int SetLockOnDisconnect(bool enabled);
   int SetTrustedDevicesOnly(bool enabled);
   int SetSaveRemotePreviews(bool enabled);
@@ -153,6 +157,9 @@ class ConfigCenter {
   std::atomic<bool> auto_virtual_display_{true};
 #endif
   std::atomic<bool> mute_local_audio_{false};
+#ifdef _WIN32
+  std::atomic<bool> capture_all_audio_outputs_{false};
+#endif
   std::atomic<bool> lock_on_disconnect_{false};
   std::atomic<bool> trusted_devices_only_{false};
   std::atomic<bool> save_remote_previews_{true};
