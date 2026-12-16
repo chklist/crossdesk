@@ -12,11 +12,15 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "screen_capturer.h"
@@ -44,6 +48,11 @@ class ScreenCapturerWin : public ScreenCapturer {
   int Destroy() override;
   int Start(bool show_cursor) override;
   int Stop() override;
+  // Lifecycle calls run on the device thread. Poll from its event loop while
+  // the capture thread drains callbacks. Destroy() waits for final ownership.
+  std::optional<int> TryStop();
+  bool Running() const { return running_.load(); }
+  void SetCaptureNeeded(std::function<bool()> needed) { capture_needed_ = std::move(needed); }
   void SetCaptureFrameRate(int fps) override;
   // Desktop controllers draw their local pointer. Prepare a separate image for
   // Web peers that require cursor pixels, without switching the desktop stream.
@@ -110,6 +119,7 @@ class ScreenCapturerWin : public ScreenCapturer {
   std::atomic<bool> native_output_logged_{false};
   std::atomic<bool> native_output_error_logged_{false};
   std::atomic<bool> running_{false};
+  std::function<bool()> capture_needed_;  // Set before Start.
   std::atomic<ULONGLONG> last_capture_progress_tick_{0};
   std::atomic<ULONGLONG> last_backend_delivery_tick_{0};
   std::atomic<bool> backend_reset_pending_{false};
@@ -119,6 +129,7 @@ class ScreenCapturerWin : public ScreenCapturer {
   ULONGLONG last_capture_retry_tick_ = 0;
   HeadlessRecovery headless_recovery_;
   bool prefer_closed_panel_gdi_ = false;
+  DisplayReturnRecovery display_return_recovery_;
   std::atomic<bool> paused_{false};
   std::atomic<bool> show_cursor_{true};
   bool applied_show_cursor_ = true;
@@ -150,7 +161,7 @@ class ScreenCapturerWin : public ScreenCapturer {
   std::atomic<bool> secure_desktop_capture_active_{false};
   std::atomic<bool> post_secure_desktop_waiting_for_frame_{false};
   std::atomic<ULONGLONG> post_secure_desktop_started_tick_{0};
-  std::thread secure_capture_thread_;
+  std::future<int> capture_task_;
   HANDLE secure_frame_mapping_ = nullptr;
   HANDLE secure_frame_ready_event_ = nullptr;
   uint8_t* secure_frame_view_ = nullptr;
@@ -174,7 +185,8 @@ class ScreenCapturerWin : public ScreenCapturer {
                          const char* stream_id,
                          const MiniRtcNativeVideoFrame* native_frame = nullptr,
                          bool from_secure_desktop = false);
-  void StopSecureCaptureThread();
+  void RequestStop();
+  int FinishStop();
   bool RestartCaptureBackendAfterSecureDesktop();
   void CheckCaptureProgress(ULONGLONG now);
   void CheckDisplayPresence(ULONGLONG now);
@@ -184,12 +196,12 @@ class ScreenCapturerWin : public ScreenCapturer {
   // Virtual display provisioning runs off the caller's thread.
   void JoinVirtualDisplayThread();
   void BeginVirtualDisplayProvisioning();
-  void BeginVirtualDisplayRelease();
+  void ReleaseVirtualDisplay();
   // Management thread: once the worker plugged the virtual display, replace
   // the GDI compatibility backend with a GPU backend on that display.
   void MaybeAdoptVirtualDisplay();
   void ApplyCursorCaptureSetting();
-  void SecureDesktopCaptureLoop(bool normal_backend_suspended);
+  int SecureDesktopCaptureLoop(bool normal_backend_suspended);
   bool GetCurrentCaptureRegion(int* left, int* top, int* width, int* height,
                                std::string* display_name);
   bool StartSecureDesktopSharedCapture(DWORD session_id, int left, int top,
