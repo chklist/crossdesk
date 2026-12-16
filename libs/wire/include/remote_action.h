@@ -182,8 +182,10 @@ struct HostInfo {
   // Optional; legacy peers keep the original single-file transfer UI.
   bool supports_file_browser;
   bool supports_chunked_clipboard_text;
+  bool supports_clipboard_write_ack;
   bool supports_file_clipboard;
   int file_clipboard_version;
+  bool wayland_share_ended;  // Optional host status, absent on older peers.
 };
 
 struct ServiceStatus {

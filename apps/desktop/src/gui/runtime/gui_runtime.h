@@ -259,6 +259,8 @@ class GuiRuntime : protected gui_detail::GuiState {
   std::unordered_map<std::string, LockedMouseMotion> locked_mouse_motion_;
   std::shared_ptr<LocalHostChannel> local_host_;
   std::atomic<bool> local_gui_ready_{false};
+  // The persistent host relays clipboard writes to the attached desktop.
+  std::atomic<bool> frontend_clipboard_sync_{false};
   std::mutex local_host_state_mutex_;
   std::map<std::string, nlohmann::json> local_controller_info_;
   std::map<std::string, uint64_t> mirrored_controllers_;

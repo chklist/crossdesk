@@ -107,6 +107,7 @@ void ResetHostInfo(HostInfo& info) {
   info.supports_video_codec_status = false;
   info.supports_text_input = false;
   info.supports_native_touch = false;
+  info.wayland_share_ended = false;
   info.supports_relative_mouse = false;
   info.supports_deskhub_preview = false;
   info.supports_deskhub_resolution = false;
@@ -114,6 +115,7 @@ void ResetHostInfo(HostInfo& info) {
   info.supports_deskhub_bandwidth = false;
   info.supports_file_browser = false;
   info.supports_chunked_clipboard_text = false;
+  info.supports_clipboard_write_ack = false;
   info.supports_file_clipboard = false;
   info.file_clipboard_version = 0;
 }
@@ -392,8 +394,10 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
           {"supports_deskhub_bandwidth", action.i.supports_deskhub_bandwidth},
           {"supports_file_browser", action.i.supports_file_browser},
           {"supports_chunked_clipboard_text", action.i.supports_chunked_clipboard_text},
+          {"supports_clipboard_write_ack", action.i.supports_clipboard_write_ack},
           {"supports_file_clipboard", action.i.supports_file_clipboard},
           {"file_clipboard_version", action.i.file_clipboard_version}};
+      if (action.i.wayland_share_ended) object["host_info"]["wayland_share_ended"] = true;
       if (!action.display_resolutions.empty())
         object["host_info"]["display_resolutions"] =
             DisplayResolutionsJson(action.display_resolutions);
@@ -677,6 +681,7 @@ bool RemoteAction::FromJson(const std::string& json_string,
         output.i.supports_text_input =
             host_info_object.value("supports_text_input", false);
         output.i.supports_native_touch = host_info_object.value("supports_native_touch", false);
+        output.i.wayland_share_ended = host_info_object.value("wayland_share_ended", false);
         output.i.supports_relative_mouse =
             host_info_object.value("supports_relative_mouse", false);
         output.i.supports_high_frame_rate =
@@ -698,6 +703,8 @@ bool RemoteAction::FromJson(const std::string& json_string,
             host_info_object.value("supports_file_browser", false);
         output.i.supports_chunked_clipboard_text =
             host_info_object.value("supports_chunked_clipboard_text", false);
+        output.i.supports_clipboard_write_ack =
+            host_info_object.value("supports_clipboard_write_ack", false);
         output.i.supports_file_clipboard =
             host_info_object.value("supports_file_clipboard", false);
         output.i.file_clipboard_version = host_info_object.value("file_clipboard_version", 0);

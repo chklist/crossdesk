@@ -2397,6 +2397,15 @@ bool GuiApplication::SaveClipboardSyncSetting(bool enabled) {
   if (config_center_->IsClipboardSyncEnabled() == enabled) return true;
   if (config_center_->SetClipboardSyncEnabled(enabled) != 0) return false;
   clipboard_.SetSyncEnabled(enabled);
+#ifdef _WIN32
+  if (managed_host_frontend_)
+    SendLocalHostCommand({{"op", "clipboard_sync"}, {"enabled", enabled}});
+#endif
+  for (const auto& id : ConnectedControllers()) {
+    const auto events = ControllerEvents(id);
+    if (events && (!managed_host_frontend_ || events->IsDirect()) && IsAuthorizedController(id))
+      AnnounceHostCapabilities(id);
+  }
   for (const auto& window : {ui_->main, ui_->wall})
     window->set_clipboard_sync_enabled(enabled);
   for (auto& [_, view] : ui_->streams) {
@@ -3257,6 +3266,7 @@ void GuiApplication::Tick() {
     if (auto* view = FindStreamView(controlled_remote_id_))
       view->window->invoke_toggle_fullscreen();
   }
+  keyboard_.FlushPendingPaste();
   devices_.UpdateInteractions(WindowFullscreenKeyDown());
   if (devices_.TakeLocalMuteFailure())
     ui_->main->set_offline_warning(UiText(localization::mute_local_audio_failed[localization_language_index_]));
@@ -6514,6 +6524,7 @@ void GuiApplication::GalleryAction(const std::string& action,
     props->enable_mouse_control_ = true;
     props->clipboard_focused_ = true;
     clipboard_.SetInputCaptured(true);
+    clipboard_.HandleLocalUpdate();
     // The gallery window FocusScope owns keyboard input. Native capture stays
     // off so local toolbar/menu events never leak into this remote session.
     start_keyboard_capturer_ = false;

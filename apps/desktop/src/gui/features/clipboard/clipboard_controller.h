@@ -22,6 +22,7 @@
 #include <vector>
 #include "clipboard.h"
 #include "clipboard_file_transfer.h"
+#include "clipboard_text_channels.h"
 
 namespace crossdesk::gui_detail {
 struct RemoteSession;
@@ -43,6 +44,7 @@ public:
   uint32_t event_type() const;
 
   void Initialize(bool sync_enabled);
+  bool SyncEnabled() const { return sync_generation_.load() != 0; }
   // UI thread. Resume from the current OS clipboard without publishing it.
   void SetSyncEnabled(bool enabled);
   void SetDeviceSyncEnabled(const std::string& device, bool enabled);
@@ -56,6 +58,17 @@ public:
   bool SetLocalTextWithoutSync(std::string text);
   enum class LocalUpdate { Poll, Check, ExternalChange };
   void HandleLocalUpdate(LocalUpdate update = LocalUpdate::Check);
+  // UI thread. Sample a copy that may have arrived just before the paste key.
+  struct PasteSample {
+    std::shared_ptr<ClipboardTextChannels::Receipt> receipt;
+    bool reading = false;
+    uint64_t generation = 0;
+    uint64_t copy_sequence = 0;
+    size_t bytes = 0;
+    bool send_failed = false;
+  };
+  PasteSample PreparePaste(bool sample_local = true);
+  void ReportPasteFailure(const char* reason, uint64_t unread_sequence = 0);
   void ReceiveWeb(const char* data, size_t size, const std::string& remote_id,
                    PeerEventHandler* source);
   void ForgetWeb(const std::string& remote_id);
@@ -88,47 +101,75 @@ private:
   void ClearFileOffer();
   void RevokeFileOffers();
   void ApplyPendingWrite();
-  void RecordLocalText(std::string text);
-  bool TryQueueRemoteText(uint64_t generation, std::string text,
+  uint64_t LocalChangeCount() const;
+  using LocalVersion = ClipboardTextChannels::LocalVersion;
+  LocalVersion CurrentLocalVersion() const;
+  void ApplyRemoteCopyNotices();
+  void ProtectUnsentText(const std::string& remote);
+  void ResetLocalSamples(bool enabled);
+  void RecordLocalText(std::string text, uint64_t sequence);
+  bool TryQueueRemoteText(uint64_t generation, LocalVersion local, std::string text,
                           const std::string& remote_id, std::function<void(bool)> complete,
                           std::function<bool()> allowed);
   bool QueueRead(uint64_t generation, std::function<void(std::optional<std::string>)> complete);
   bool WebSessionActive(const std::string& remote_id,
                          const std::shared_ptr<WebSession>& session);
   int SendToController(const std::string& remote_id, const std::string& text);
-  int SendNativeText(const std::string& remote, PeerEventHandler* events, const std::string& text,
-                     const std::function<int(std::string_view)>& send);
-  int SendToViewer(const gui_detail::RemoteSession& viewer, const std::string& text);
+  using SendResult = ClipboardTextChannels::SendResult;
+  SendResult SendNativeText(const std::string& remote, PeerEventHandler* events, const std::string& text,
+                            const std::function<int(std::string_view)>& send, uint32_t request = 0);
+  SendResult SendToViewer(const gui_detail::RemoteSession& viewer, const std::string& text);
   void ReportTextError(const std::string& remote, size_t bytes, size_t limit);
-  void QueueTextForViewers(const std::string& source_id);
+  struct PendingSend {
+    std::chrono::steady_clock::time_point retry_at{};
+    bool failed = false;
+  };
+  using TextDevices = std::unordered_map<std::string, PendingSend>;
+  TextDevices TextViewerDevices(const std::string& source_device = {}) const;
   void SendPendingViewerText();
   bool HasLocalRecipient();
 
   GuiRuntime &owner_;
   uint32_t event_type_ = 0;
   std::atomic<bool> events_enabled_{false};
+#if defined(__linux__) && !defined(__OHOS__)
+  // Only used when the video backend has no native clipboard sequence.
+  std::atomic<uint64_t> sdl_clipboard_changes_{0};
+#endif
   // Zero disables content. A fresh generation on resume rejects callbacks that
   // started before a pause, including a pause followed immediately by resume.
   std::atomic<uint64_t> sync_generation_{0};
   uint64_t next_sync_generation_ = 0;  // UI thread only
   std::mutex pending_mutex_;
+  // Network to UI, under pending_mutex_. No clipboard content is retained.
+  struct RemoteCopyNotice {
+    uint64_t change;
+    std::weak_ptr<gui_detail::RemoteSession> viewer;
+    uint32_t id;
+  };
+  std::unordered_map<std::string, RemoteCopyNotice> remote_copy_notices_;
   std::deque<std::function<void(std::optional<std::string>)>> pending_reads_;
   struct PendingWrite {
+    LocalVersion local;
     std::string text, remote_id;
     std::weak_ptr<gui_detail::RemoteSession> session;
     uint64_t input_generation;
     std::function<void(bool)> complete;
     std::function<bool()> allowed;
 #ifdef _WIN32
-    std::optional<uint64_t> retry_change{};
+    // Start at enqueue time, including time spent waiting for the UI.
+    std::chrono::steady_clock::time_point expires_at =
+        std::chrono::steady_clock::now() + ClipboardTextChannels::kWriteTimeout;
     std::chrono::steady_clock::time_point retry_at{};
 #endif
   };
   std::optional<PendingWrite> pending_write_;
   std::string last_text_;
   size_t oversized_text_bytes_ = 0;
-  // UI thread. Only these existing sessions may still receive last_text_ on focus.
-  std::vector<std::weak_ptr<gui_detail::RemoteSession>> pending_text_viewers_;
+  // UI thread. A reconnect may replace the session for the same device.
+  TextDevices pending_text_devices_;
+  // Skip the local copy superseded by this device or current when sync resumed.
+  std::unordered_map<std::string, uint64_t> excluded_text_changes_;
   std::mutex web_sessions_mutex_;
   std::unordered_map<std::string, std::shared_ptr<WebSession>> web_sessions_;
   std::mutex file_sessions_mutex_;
@@ -137,10 +178,19 @@ private:
   std::vector<std::string> last_files_;
   // No sample until the first eligible peer establishes a local baseline.
   std::optional<uint64_t> sampled_change_;
+  bool read_interrupted_ = false;
+  struct PausedText {
+    std::optional<uint64_t> change;
+    bool had_sample = false;
+    bool external_copy = false;
+    TextDevices devices;
+  } paused_text_;
   std::chrono::steady_clock::time_point next_poll_{};
   bool local_files_ = false;
   std::weak_ptr<gui_detail::RemoteSession> deferred_file_session_;
 #ifdef _WIN32
+  // A read that outlived a paste must not later publish to that device.
+  std::unordered_map<std::string, uint64_t> expired_reads_;
   // UI thread. The system clipboard is shared by all stream windows.
   std::optional<uint64_t> file_sequence_on_capture_;
   uint64_t file_sequence_on_release_ = 0;

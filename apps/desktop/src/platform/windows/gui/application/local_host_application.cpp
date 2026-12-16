@@ -263,6 +263,7 @@ void GuiApplication::TickLocalHost() {
       }
       if (unattended_host_) {
         if (op == "attached" || op == "hello" || op == "detached") {
+          frontend_clipboard_sync_ = op == "hello" && message.value("clipboard_sync", false);
           local_gui_ready_ = op != "detached";
           if (op == "detached") {
             std::string id;
@@ -287,6 +288,12 @@ void GuiApplication::TickLocalHost() {
           continue;
         }
         if (!local_gui_ready_) continue;
+        if (op == "clipboard_sync") {
+          frontend_clipboard_sync_ = message.value("enabled", false);
+          for (const auto& id : ConnectedControllers())
+            if (IsAuthorizedController(id)) AnnounceHostCapabilities(id);
+          continue;
+        }
         if (op == "privacy_cursor") {
           if (message.contains("requested"))
             devices_.SetNativeCursorPolicy(host_cursor_default_, message.at("requested").get<bool>());
@@ -500,6 +507,7 @@ void GuiApplication::TickLocalHost() {
       if (op == "attached") {
         LOG_INFO("GUI connected to the persistent host channel");
         local_host_->Send({{"op", "hello"},
+            {"clipboard_sync", clipboard_.SyncEnabled()},
             {"privacy_on_connect", config_center_->IsEnablePrivacyScreen()},
             {"privacy_requested", privacy_.Requested() || config_center_->IsEnablePrivacyScreen()}});
       } else if (op == "detached") {
