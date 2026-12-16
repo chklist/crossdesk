@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <memory>
 #include <utility>
 
 #include "device_controller_factory.h"
@@ -19,6 +21,7 @@
 #include "runtime/privacy_session_policy.h"
 #include "speaker_capturer_factory.h"
 #if defined(__linux__) && !defined(__OHOS__)
+#include "platform/linux/input/mouse/mouse_controller.h"
 #include "platform/linux/screen_capturer/screen_capturer_linux.h"
 #endif
 #ifdef _WIN32
@@ -37,8 +40,44 @@ constexpr auto kKeyboardCaptureRetryDelay = std::chrono::seconds(1);
 
 } // namespace
 
+// Capture workers must be able to stop even if the UI cannot pump TickLan().
+// They only inspect RTC's atomic session flags, never the UI's maps or peer.
+struct SessionDeviceManager::CaptureDemand {
+  struct Controller {
+    std::weak_ptr<lan::Session> direct;
+    bool mirrored;
+  };
+  std::mutex mutex;
+  std::map<std::string, Controller> controllers;
+
+  bool Needed(bool video) {
+    std::lock_guard lock(mutex);
+    for (const auto& [id, controller] : controllers) {
+      if (video && controller.mirrored) continue;
+      if (!id.starts_with("lan/")) return true;
+      if (auto session = controller.direct.lock(); session && session->DataAllowed()) return true;
+    }
+    return false;
+  }
+};
+
+void SessionDeviceManager::OnControllerConnectionsChanged(
+    const std::string& id, std::weak_ptr<lan::Session> direct) {
+  cursor_capture_dirty_.store(true, std::memory_order_relaxed);
+  const auto it = owner_.connection_status_.find(id);
+  const bool connected = it != owner_.connection_status_.end() &&
+                         it->second == MiniRtcConnectionStatus::MiniRtcConnectionConnected;
+  const bool mirrored = connected && owner_.managed_host_frontend_ && !id.starts_with("lan/");
+  std::lock_guard lock(capture_demand_->mutex);
+  if (connected)
+    capture_demand_->controllers[id] = {std::move(direct), mirrored};
+  else
+    capture_demand_->controllers.erase(id);
+}
+
 SessionDeviceManager::SessionDeviceManager(GuiRuntime &owner)
     : owner_(owner),
+      capture_demand_(std::make_shared<CaptureDemand>()),
       speaker_capture_(
           [] {
             return std::unique_ptr<SpeakerCapturer>(
@@ -149,6 +188,9 @@ uint64_t SessionDeviceManager::RecordCaptureCadence(
 }
 
 void SessionDeviceManager::Initialize() {
+#ifdef _WIN32
+  UpdateSpeakerCaptureOptions({});
+#endif
   screen_capturer_factory_ = new ScreenCapturerFactory();
   device_controller_factory_ = new DeviceControllerFactory();
   keyboard_capturer_ =
@@ -173,9 +215,18 @@ int SessionDeviceManager::InitializeScreenCapturer() {
         static_cast<ScreenCapturer *>(screen_capturer_factory_->Create());
   }
   screen_capturer_->SetPrivacyController(&owner_.privacy_);
+#if defined(__linux__) && !defined(__OHOS__)
+  static_cast<ScreenCapturerLinux*>(screen_capturer_)->SetWaylandShareEndedCallback([this] {
+    // Order the failure with admissions, before PipeWire and portal cleanup.
+    // Sampling on the next UI tick could include a controller that reconnected.
+    std::shared_lock lock(owner_.connection_status_mutex_);
+    wayland_failed_epoch_ = owner_.next_controller_connection_epoch_;
+  });
+#endif
 #ifdef _WIN32
   if (auto windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_)) {
     windows->EnableWebCursorFrames();
+    windows->SetCaptureNeeded([demand = capture_demand_] { return demand->Needed(true); });
     windows->SetUnattendedHost(owner_.unattended_host_);
     windows->SetNativeCursorPolicy(owner_.host_cursor_default_, owner_.host_cursor_preference_);
   }
@@ -369,12 +420,19 @@ int SessionDeviceManager::StartScreenCapturer() {
 
 int SessionDeviceManager::StopScreenCapturer() {
   if (screen_capturer_) {
-    LOG_INFO("Stop screen capturer");
+    if (!capture_stop_pending_) LOG_INFO("Stop screen capturer");
+#ifdef _WIN32
+    const auto result = static_cast<ScreenCapturerWin*>(screen_capturer_)->TryStop();
+    capture_stop_pending_ = !result.has_value();
+    if (capture_stop_pending_) return 1;
+    if (*result != 0) LOG_WARN("Screen capturer stop failed: {}", *result);
+#else
     const int ret = screen_capturer_->Stop();
     if (ret != 0) {
       LOG_WARN("Screen capturer stop failed: {}", ret);
       return ret;
     }
+#endif
     LOG_INFO("Screen capturer stopped");
   }
   // Discard the final partial window and callback timestamp after stopping the
@@ -459,7 +517,7 @@ std::string SessionDeviceManager::SendServiceMouseCommand(int x, int y,
 
 void SessionDeviceManager::StartSpeakerCapturer() {
   if (owner_.unattended_host_) return;
-  speaker_capture_.SetEnabled(true);
+  speaker_capture_.SetEnabled(true, [demand = capture_demand_] { return demand->Needed(false); });
 }
 
 void SessionDeviceManager::StopSpeakerCapturer() {
@@ -519,22 +577,27 @@ int SessionDeviceManager::StartMouseController() {
     return -1;
   }
 
-#if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
-  if (IsWaylandSession()) {
+#if defined(__linux__) && !defined(__OHOS__)
+  const auto* capture = static_cast<ScreenCapturerLinux*>(screen_capturer_);
+  const bool shared_portal = capture && capture->UsesWaylandPortal();
+  if (shared_portal || IsWaylandSession()) {
     if (!screen_capturer_) {
       return 1;
     }
+    if (shared_portal &&
+        (!owner_.screen_capturer_is_started_ || capture->WaylandWorkerExited()))
+      return 1;
     const auto latest_display_info = screen_capturer_->GetDisplayInfoList();
     if (latest_display_info.empty() ||
         latest_display_info[0].handle == nullptr) {
       return 1;
     }
   }
-
+  if (shared_portal) remote_mouse_buttons_.SetEnabled(false);
 #endif
 
   SyncDisplayInfo();
-  std::lock_guard lock(mouse_controller_mutex_);
+  std::unique_lock lock(mouse_controller_mutex_);
   mouse_controller_ =
       static_cast<MouseController *>(device_controller_factory_->Create(
           DeviceControllerFactory::Device::Mouse));
@@ -543,6 +606,10 @@ int SessionDeviceManager::StartMouseController() {
     return -1;
   }
 
+#if defined(__linux__) && !defined(__OHOS__)
+  if (shared_portal)
+    static_cast<PlatformMouseController*>(mouse_controller_)->RequireSharedWaylandSession();
+#endif
   const int init_ret = mouse_controller_->Init(display_info_list());
   if (init_ret != 0) {
     LOG_INFO("Destroy mouse controller");
@@ -550,8 +617,36 @@ int SessionDeviceManager::StartMouseController() {
     delete mouse_controller_;
     mouse_controller_ = nullptr;
   }
+#if defined(__linux__) && !defined(__OHOS__)
+  // Apply takes the button lock before the controller lock.
+  lock.unlock();
+  if (init_ret == 0) remote_mouse_buttons_.SetEnabled(true);
+#endif
   return init_ret;
 }
+
+#if defined(__linux__) && !defined(__OHOS__)
+bool SessionDeviceManager::TryDetachEndedWaylandPointer() {
+  std::unique_ptr<MouseController> retired;
+  {
+    // A final D-Bus input call may still be waiting for its reply. Retry on
+    // the next UI tick without waiting for the dispatcher's release queue.
+    std::unique_lock lock(mouse_controller_mutex_, std::try_to_lock);
+    if (!lock) return false;
+    auto* mouse = static_cast<PlatformMouseController*>(mouse_controller_);
+    if (!mouse || !mouse->InvalidateSharedWaylandSession()) return true;
+    retired.reset(std::exchange(mouse_controller_, nullptr));
+    touch_ = {};
+  }
+  // The compositor has discarded this session. Pending releases can only
+  // finish once they see the old controller and its button owners are gone.
+  remote_mouse_buttons_.SetEnabled(false);
+  owner_.mouse_controller_is_started_ = false;
+  native_touch_available_ = false;
+  next_touch_probe_ = {};
+  return true;
+}
+#endif
 
 int SessionDeviceManager::StopMouseController(bool force) {
   // Retain the native button state across transient cleanup failures. The UI
@@ -725,7 +820,42 @@ void SessionDeviceManager::PushAudio(const std::string& remote_id,
     }
     found = output_streams_.emplace(remote_id, stream).first;
   }
-  if (!SDL_PutAudioStreamData(found->second, data, static_cast<int>(size))) {
+  auto* stream = found->second;
+  // MiniRTC decodes Opus packets directly on arrival without a playout buffer,
+  // so SDL_AudioStream is the playback queue. Use gentle (+0.5%) resampling to
+  // absorb 48 kHz clock skew or jitter bursts without audible pitch shifts, and
+  // clear only on severe stalls (>300 ms) so normal WAN/PLC bursts do not pop.
+  constexpr int kAudioBytesPerMs =
+      48000 * static_cast<int>(sizeof(int16_t)) / 1000;
+  constexpr int kMaxQueuedAudioBytes = 300 * kAudioBytesPerMs;
+  constexpr int kCatchUpThresholdBytes = 100 * kAudioBytesPerMs;
+  constexpr int kNormalThresholdBytes = 50 * kAudioBytesPerMs;
+  constexpr float kCatchUpFrequencyRatio = 1.005f;
+  if (size > static_cast<size_t>(kMaxQueuedAudioBytes)) {
+    const size_t excess = size - static_cast<size_t>(kMaxQueuedAudioBytes);
+    const size_t offset = (excess + 1) & ~static_cast<size_t>(1);
+    data += offset;
+    size -= offset;
+  }
+  const int incoming = static_cast<int>(size);
+  const int queued = SDL_GetAudioStreamQueued(stream);
+  if (queued >= 0) {
+    if (queued > kMaxQueuedAudioBytes - incoming) {
+      SDL_ClearAudioStream(stream);
+      if (SDL_GetAudioStreamFrequencyRatio(stream) != 1.0f) {
+        SDL_SetAudioStreamFrequencyRatio(stream, 1.0f);
+      }
+    } else if (queued >= kCatchUpThresholdBytes) {
+      if (SDL_GetAudioStreamFrequencyRatio(stream) != kCatchUpFrequencyRatio) {
+        SDL_SetAudioStreamFrequencyRatio(stream, kCatchUpFrequencyRatio);
+      }
+    } else if (queued <= kNormalThresholdBytes) {
+      if (SDL_GetAudioStreamFrequencyRatio(stream) != 1.0f) {
+        SDL_SetAudioStreamFrequencyRatio(stream, 1.0f);
+      }
+    }
+  }
+  if (!SDL_PutAudioStreamData(stream, data, incoming)) {
     LOG_ERROR("Failed to push audio data: {}", SDL_GetError());
     ClearAudio(remote_id);
   }
@@ -757,12 +887,25 @@ void SessionDeviceManager::RefreshIdleDisplays() {
   if (recreate_peer) owner_.CloseConnectionPeer();
 }
 
+void SessionDeviceManager::UpdateSpeakerCaptureOptions(const std::vector<std::string>& controllers) {
+  SpeakerCaptureController::Options options;
+  options.mute_local_output = !owner_.unattended_host_ && SpeakerCapturer::SupportsMutedOutput() &&
+      owner_.config_center_->IsMuteLocalAudio() && owner_.preview_subscriptions_.WantsAudio(controllers);
+#ifdef _WIN32
+  options.capture_all_outputs = owner_.config_center_->IsCaptureAllAudioOutputsEnabled();
+#endif
+  speaker_capture_.SetOptions(options);
+}
+
 void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) {
+#if defined(__linux__) && !defined(__OHOS__)
+  uint64_t newest_epoch;
+  auto controllers = owner_.ConnectedControllers(&newest_epoch);
+#else
   auto controllers = owner_.ConnectedControllers();
+#endif
   // The interactive frontend also captures audio for mirrored Windows sessions.
-  speaker_capture_.SetMuteLocalOutput(!owner_.unattended_host_ &&
-      SpeakerCapturer::SupportsMutedOutput() && owner_.config_center_->IsMuteLocalAudio() &&
-      owner_.preview_subscriptions_.WantsAudio(controllers));
+  UpdateSpeakerCaptureOptions(controllers);
   if (owner_.managed_host_frontend_) {
     // The Windows service owns capture for mirrored (non-LAN) controllers.
     std::erase_if(controllers, [](const auto& id) { return id.rfind("lan/", 0) != 0; });
@@ -776,7 +919,13 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
   // selections before starting capture or allowing an early input return.
   owner_.HandleDisplayResolutionChanges();
 #ifdef _WIN32
-  if (owner_.screen_capturer_is_started_ &&
+  // A failed transport can stop the capture worker between UI ticks.
+  // Collect its result even when another controller has already reconnected.
+  if (owner_.screen_capturer_is_started_ && !capture_stop_pending_) {
+    if (auto* windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_))
+      capture_stop_pending_ = !windows->Running();
+  }
+  if (owner_.screen_capturer_is_started_ && !capture_stop_pending_ &&
       cursor_capture_dirty_.load(std::memory_order_relaxed)) {
     if (auto* windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_)) {
       cursor_capture_dirty_.store(false, std::memory_order_relaxed);
@@ -793,36 +942,42 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
                              capture_needed || owner_.screen_capturer_is_started_, capture_rate);
   }
 #endif
+  bool allow_capture_start = true;
 #if defined(__linux__) && !defined(__OHOS__)
-  auto* linux_capturer = static_cast<ScreenCapturerLinux*>(screen_capturer_);
-  if (owner_.screen_capturer_is_started_ && linux_capturer &&
-      linux_capturer->UsesWaylandPortal() &&
-      !linux_capturer->IsWaylandPortalRunning()) {
-    LOG_WARN("Wayland portal capture stopped unexpectedly; resetting capture state");
+  const bool share_was_ended = WaylandShareEnded();
+  auto* linux_capture = static_cast<ScreenCapturerLinux*>(screen_capturer_);
+  if (owner_.screen_capturer_is_started_ && linux_capture && linux_capture->WaylandWorkerExited()) {
+    if (!TryDetachEndedWaylandPointer()) return;
     StopScreenCapturer();
+    SyncDisplayInfo();
+    owner_.privacy_.IdleCaptureStopped();
+    wayland_share_ended_ = true;
+    LOG_WARN("Wayland screen sharing ended; reconnect to request sharing again");
   }
+  // A closed or denied portal must not open another consent dialog on each
+  // tick. Drain input's reference to the old session before a new admission.
+  allow_capture_start = !WaylandShareEnded() ||
+      (newest_epoch > wayland_failed_epoch_ && !owner_.mouse_controller_is_started_);
   // Preserve a running Wayland portal across reconnects.
-  const bool preserve_wayland_portal =
-      owner_.screen_capturer_is_started_ && linux_capturer &&
-      linux_capturer->UsesWaylandPortal() &&
-      linux_capturer->IsWaylandPortalRunning();
-  capture_needed = capture_needed || preserve_wayland_portal;
+  capture_needed = capture_needed || (owner_.screen_capturer_is_started_ &&
+      linux_capture && linux_capture->UsesWaylandPortal());
 #endif
   if (screen_capturer_ && capture_needed) {
     capture_frame_rate_.store(capture_rate, std::memory_order_relaxed);
     screen_capturer_->SetCaptureFrameRate(capture_rate);
   }
-  if (capture_needed && !owner_.screen_capturer_is_started_) {
+  if (capture_needed && allow_capture_start && !owner_.screen_capturer_is_started_) {
     const auto now = std::chrono::steady_clock::now();
     if (now >= next_capture_start_retry_ &&
         owner_.DisplayResolutionsReadyForCapture()) {
       next_capture_start_retry_ = now + std::chrono::seconds(1);
       if (StartScreenCapturer() == 0) {
         owner_.screen_capturer_is_started_ = true;
+        wayland_share_ended_ = false;
         next_capture_start_retry_ = {};
       }
     }
-  } else if (!capture_needed && owner_.screen_capturer_is_started_) {
+  } else if ((!capture_needed || capture_stop_pending_) && owner_.screen_capturer_is_started_) {
     if (StopScreenCapturer() == 0) owner_.privacy_.IdleCaptureStopped();
   }
   if (!capture_needed && !owner_.screen_capturer_is_started_ && screen_capturer_)
@@ -833,7 +988,7 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
     return std::find(controllers.begin(), controllers.end(), id) ==
            controllers.end();
   });
-  if (owner_.screen_capturer_is_started_) {
+  if (owner_.screen_capturer_is_started_ && !capture_stop_pending_) {
     bool newly_ready_controller = false;
     for (const std::string& id : controllers) {
       if (std::find(notified_video_controllers_.begin(),
@@ -849,7 +1004,7 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
 #if defined(__linux__) && !defined(__OHOS__)
       if (auto* active_linux_capturer =
               static_cast<ScreenCapturerLinux*>(screen_capturer_);
-          active_linux_capturer && active_linux_capturer->IsWaylandPortalRunning()) {
+          active_linux_capturer && active_linux_capturer->UsesWaylandPortal()) {
         active_linux_capturer->RequestWaylandRefreshFrame();
       }
 #endif
@@ -859,19 +1014,29 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
   }
 
 #if defined(__linux__) && !defined(__OHOS__)
-  if (owner_.screen_capturer_is_started_) {
-    auto* linux_capture = static_cast<ScreenCapturerLinux*>(screen_capturer_);
-    const bool wants_video = owner_.preview_subscriptions_.WantsVideo(controllers);
-    linux_capture->SetX11VideoWanted(wants_video);
-    linux_capture->SetWaylandVideoWanted(wants_video);
+  if (share_was_ended != WaylandShareEnded()) {
+    for (const auto& id : controllers)
+      if (owner_.IsAuthorizedController(id)) owner_.AnnounceHostCapabilities(id);
+  }
+  if (owner_.screen_capturer_is_started_ && !capture_stop_pending_) {
+    // StartScreenCapturer can create the backend on this tick.
+    static_cast<ScreenCapturerLinux*>(screen_capturer_)->SetVideoWanted(
+        owner_.preview_subscriptions_.WantsVideo(controllers));
   }
 #endif
 
-  if (owner_.start_mouse_controller_ && !owner_.mouse_controller_is_started_) {
+#if defined(__linux__) && !defined(__OHOS__)
+  // Use the same admission snapshot as capture. A late disconnect callback
+  // can otherwise clear the mouse request after another controller connected.
+  const bool want_mouse = !controllers.empty() && !WaylandShareEnded();
+#else
+  const bool want_mouse = owner_.start_mouse_controller_;
+#endif
+  if (want_mouse && !owner_.mouse_controller_is_started_) {
     if (StartMouseController() == 0) {
       owner_.mouse_controller_is_started_ = true;
     }
-  } else if (!owner_.start_mouse_controller_ &&
+  } else if (!want_mouse &&
              owner_.mouse_controller_is_started_) {
     if (StopMouseController() == 0) owner_.mouse_controller_is_started_ = false;
   }
@@ -883,20 +1048,20 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
     native_touch_available_ = false;
     next_touch_probe_ = {};
   } else if (!controllers.empty() && now >= next_touch_probe_) {
-    next_touch_probe_ = now + std::chrono::seconds(1);
-    bool available;
-    {
-      std::lock_guard lock(mouse_controller_mutex_);
-      available = mouse_controller_ && mouse_controller_->SupportsNativeTouch();
+    std::unique_lock lock(mouse_controller_mutex_, std::try_to_lock);
+    if (lock) {
+      next_touch_probe_ = now + std::chrono::seconds(1);
+      const bool available = mouse_controller_ && mouse_controller_->SupportsNativeTouch();
       if (!available) touch_.Cancel(mouse_controller_);
-    }
-    if (native_touch_available_.exchange(available) != available) {
-      for (const auto& peer : controllers)
-        if (owner_.IsAuthorizedController(peer)) owner_.AnnounceHostCapabilities(peer);
+      lock.unlock();
+      if (native_touch_available_.exchange(available) != available) {
+        for (const auto& peer : controllers)
+          if (owner_.IsAuthorizedController(peer)) owner_.AnnounceHostCapabilities(peer);
+      }
     }
   }
 
-  if (owner_.screen_capturer_is_started_ && SyncDisplayInfo()) {
+  if (owner_.screen_capturer_is_started_ && !capture_stop_pending_ && SyncDisplayInfo()) {
 #if defined(_WIN32) || defined(__OHOS__) || defined(__linux__)
     const int active_display = screen_capturer_->GetCurrentMonitorIndex();
     const auto displays = display_info_list();
@@ -1058,6 +1223,7 @@ std::vector<HostDisplay> SessionDeviceManager::host_display_list() const {
 }
 
 void SessionDeviceManager::DestroyDevices() {
+  wayland_share_ended_ = false;
   owner_.screen_capturer_is_started_ = false;
   screen_sharing_power_.SetSharing(false);
   speaker_capture_.Shutdown();

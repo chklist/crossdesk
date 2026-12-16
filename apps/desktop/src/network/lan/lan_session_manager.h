@@ -55,6 +55,10 @@ struct Session {
   static int SendSignal(const char* data, size_t size, void* context);
   static void Error(MiniRtcDirectError error, void* context);
   void Status(MiniRtcConnectionStatus status);
+  // RTC can retire the transport while the manager is between ticks.
+  bool DataAllowed() const {
+    return authorized && !closing && !failed && channel && !channel->Closing();
+  }
 };
 
 // All public methods run on the GUI manager thread. Only Session's bounded

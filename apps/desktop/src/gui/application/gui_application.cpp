@@ -69,6 +69,7 @@
 #include <windows.h>
 
 #include "platform/windows/gui/folder_dialog.h"
+#include "platform/windows/speaker_capturer/process_audio_loopback.h"
 #include "platform/windows/gui/slint_backend.h"
 #include "platform/windows/gui/session_end_observer.h"
 #include "platform/windows/gui/tray/win_tray.h"
@@ -1797,6 +1798,10 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   main->set_pause_video_when_minimized(config_center_->IsPauseVideoWhenMinimized());
   main->set_mute_local_audio_available(SpeakerCapturer::SupportsMutedOutput());
   main->set_mute_local_audio(config_center_->IsMuteLocalAudio());
+#ifdef _WIN32
+  main->set_capture_all_audio_outputs_available(ProcessAudioLoopback::IsSupported());
+  main->set_capture_all_audio_outputs(config_center_->IsCaptureAllAudioOutputsEnabled());
+#endif
   main->set_privacy_on_connect_enabled(
       config_center_->IsEnablePrivacyScreen());
   main->set_privacy_local_unlock_allowed(config_center_->IsPrivacyLocalUnlockAllowed());
@@ -4132,10 +4137,12 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
   }
   view.was_visible = visible;
   const MiniRtcConnectionStatus status = props->connection_status_.load();
+  bool wayland_share_ended = false;
   HostPlatform remote_platform = HostPlatform::Unknown;
   if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
     std::lock_guard lock(props->remote_version_mutex_);
     remote_platform = props->remote_platform_;
+    wayland_share_ended = props->wayland_share_ended_;
   }
 #ifndef __OHOS__
   const bool game_mouse_available = visible && props->relative_mouse_supported_ &&
@@ -4159,9 +4166,11 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
               GetRemoteUnlockState(*props) == RemoteUnlockState::service_unavailable
           ? localization::remote_service_unavailable_message[localization_language_index_]
           : std::string{}));
+  stream->set_video_warning(UiText(wayland_share_ended
+      ? localization::wayland_share_ended[localization_language_index_] : std::string{}));
   const bool waiting_for_frame =
       status == MiniRtcConnectionStatus::MiniRtcConnectionConnected &&
-      !stream->get_has_frame();
+      !wayland_share_ended && !stream->get_has_frame();
   // Once the peer is connected, the frame-waiting hint replaces the
   // connection status. Keeping these states mutually exclusive also avoids a
   // transient overlap when both properties are synchronized in one tick.
@@ -5320,6 +5329,19 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
         localization::Literal("保存失败，请重试", localization_language_index_)));
     return false;
   }
+#ifdef _WIN32
+  const bool all_outputs = main->get_capture_all_audio_outputs();
+  if (main->get_capture_all_audio_outputs_available() &&
+      all_outputs != config_center_->IsCaptureAllAudioOutputsEnabled()) {
+    if (config_center_->SetCaptureAllAudioOutputs(all_outputs) != 0) {
+      main->set_settings_save_error(UiText(
+          localization::Literal("保存失败，请重试", localization_language_index_)));
+      return false;
+    }
+    // A second open settings window must not restore the previous capture scope.
+    ui_->Window(!gallery_window)->set_capture_all_audio_outputs(all_outputs);
+  }
+#endif
   if (config_center_->SetPrivacyScreen(main->get_privacy_on_connect_enabled()) !=
       0) {
     main->set_privacy_on_connect_enabled(

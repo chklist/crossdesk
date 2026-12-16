@@ -195,6 +195,71 @@ function setup_targets()
             "apps/desktop/src/gui/runtime")
         add_files("apps/desktop/tests/cursor_position_test.cpp")
 
+    target("clipboard_text_channels_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src/gui", "libs/wire/include")
+        add_files("apps/desktop/tests/clipboard_text_channels_test.cpp")
+        add_tests("default")
+
+    target("display_resolution_restoration_test")
+        set_kind("binary")
+        set_default(false)
+        add_deps("private_file", "rd_log")
+        add_packages("nlohmann_json")
+        add_includedirs("apps/desktop/src", "apps/desktop/src/gui", "libs/wire/include")
+        add_files("apps/desktop/tests/display_resolution_restoration_test.cpp",
+            "apps/desktop/src/gui/runtime/display_resolution_restoration.cpp")
+        add_tests("default")
+
+    target("speaker_capture_controller_test")
+        set_kind("binary")
+        set_default(false)
+        add_deps("rd_log")
+        add_includedirs("apps/desktop/src/speaker_capturer")
+        add_files("apps/desktop/tests/speaker_capture_controller_test.cpp",
+            "apps/desktop/src/speaker_capturer/speaker_capture_controller.cpp")
+        add_tests("default")
+
+    target("thumbnail_history_test")
+        set_kind("binary")
+        set_default(false)
+        add_deps("private_file", "rd_log", "crossdesk_wire")
+        add_packages("libyuv", "openssl3", "nlohmann_json", "asio")
+        add_defines("ASIO_STANDALONE")
+        add_includedirs("apps/desktop/src/thumbnail",
+            "deps/submodules/minirtc/src/api", "deps/submodules/minirtc/src/common")
+        -- LAN record IDs need MiniRTC's address parser, without starting a peer.
+        add_files("apps/desktop/tests/thumbnail_history_test.cpp",
+            "apps/desktop/src/thumbnail/thumbnail.cpp",
+            "apps/desktop/src/network/lan/lan_identity.cpp",
+            "apps/desktop/src/network/lan/lan_password.cpp",
+            "deps/submodules/minirtc/src/rtc/address_api.cpp")
+        if is_os("windows") then
+            add_syslinks("Iphlpapi", "Ws2_32")
+        end
+        add_tests("default")
+
+    target("wayland_reconnect_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src", "libs/wire/include")
+        -- File flags follow mode.release's NDEBUG, keeping test assertions active.
+        add_files("apps/desktop/tests/wayland_reconnect_test.cpp", {undefines = "NDEBUG"})
+        add_files("apps/desktop/src/common/shared_cursor_state.cpp",
+            "apps/desktop/src/platform/linux/common/wayland_portal_shared.cpp")
+        if is_os("linux") and is_config("USE_WAYLAND", true) then
+            add_deps("rd_log")
+        end
+        add_tests("default")
+
+    target("windows_display_recovery_policy_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src")
+        add_files("apps/desktop/tests/windows_display_recovery_policy_test.cpp")
+        add_tests("default")
+
     target("single_instance")
         set_kind("object")
         add_includedirs("apps/desktop/src", {public = true})
@@ -451,6 +516,7 @@ function setup_targets()
         add_files("apps/desktop/src/speaker_capturer/speaker_capture_controller.cpp")
         if is_os("windows") then
             add_packages("miniaudio")
+            add_syslinks("Mmdevapi", {public = true})
             add_files("apps/desktop/src/platform/windows/speaker_capturer/*.cpp")
             add_includedirs("apps/desktop/src/platform/windows/speaker_capturer")
         elseif is_os("macosx") then

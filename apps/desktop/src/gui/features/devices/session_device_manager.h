@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -34,6 +35,7 @@ struct SDL_AudioStream;
 
 namespace crossdesk {
 
+namespace lan { struct Session; }
 class GuiRuntime;
 class DeviceControllerFactory;
 class ScreenCapturerFactory;
@@ -49,11 +51,9 @@ public:
 
   void Initialize();
   void UpdateInteractions(bool window_shortcut_in_progress = false);
-  // Call after changing the controller map. UpdateInteractions consumes this
-  // notification on the UI thread before reading the map under its mutex.
-  void OnControllerConnectionsChanged() {
-    cursor_capture_dirty_.store(true, std::memory_order_relaxed);
-  }
+  // Called under connection_status_mutex_ after updating the controller map.
+  void OnControllerConnectionsChanged(const std::string& id,
+                                      std::weak_ptr<lan::Session> direct = {});
   void DestroyDevices();
   void DestroyFactories();
 
@@ -78,6 +78,7 @@ public:
   // returning so the connection peer can be destroyed safely.
   void StartSpeakerCapturer();
   void StopSpeakerCapturer();
+  void StopIdleSpeakerCapturer() { speaker_capture_.StopIfIdle(); }
   bool TakeLocalMuteFailure() { return speaker_capture_.TakeMuteFailure(); }
   int StartMouseController();
   // Returns 1 while background releases are pending. force is only used
@@ -101,6 +102,7 @@ public:
   bool SendKeyboardCommand(int key_code, bool is_down, uint32_t scan_code,
                            bool extended);
   bool SupportsNativeTouch() const { return native_touch_available_; }
+  bool WaylandShareEnded() const { return wayland_share_ended_.load(); }
   InputOutcome ApplyTouch(const std::string& id, const RemoteAction& action, int display);
   bool ReleaseTouch(const std::string& id);
   bool SendMouseCommand(const RemoteAction &action, int selected_display);
@@ -115,6 +117,10 @@ public:
   std::vector<HostDisplay> host_display_list() const;
 
 private:
+#if defined(__linux__) && !defined(__OHOS__)
+  bool TryDetachEndedWaylandPointer();
+  std::atomic<uint64_t> wayland_failed_epoch_{0};
+#endif
   int InitializeAudioOutput();
   unsigned ReleaseMouseButtonMask(unsigned mask);
   bool ShouldSendCapturedFrame(std::chrono::steady_clock::time_point now,
@@ -133,11 +139,16 @@ private:
   std::chrono::steady_clock::time_point next_audio_output_retry_{};
   ScreenCapturerFactory *screen_capturer_factory_ = nullptr;
   ScreenCapturer *screen_capturer_ = nullptr;
+  std::atomic<bool> wayland_share_ended_{false};
   ScreenSharingPower screen_sharing_power_;
 #ifdef __APPLE__
   MacHeadlessDisplay headless_display_;
 #endif
   std::atomic<bool> cursor_capture_dirty_{true};
+  struct CaptureDemand;
+  std::shared_ptr<CaptureDemand> capture_demand_;
+  bool capture_stop_pending_ = false;
+  void UpdateSpeakerCaptureOptions(const std::vector<std::string>& controllers);
   SpeakerCaptureController speaker_capture_;
   DeviceControllerFactory *device_controller_factory_ = nullptr;
   MouseController *mouse_controller_ = nullptr;

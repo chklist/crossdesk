@@ -37,6 +37,7 @@ void PlatformMouseController::OnWaylandDisplayInfoListUpdated() {
     return;
   }
 
+  last_display_index_ = -1;
   logged_wayland_display_info_ = true;
   last_logged_wayland_stream_ = stream0;
   last_logged_wayland_width_ = width0;
@@ -194,131 +195,6 @@ bool ReadUint32Like(DBusMessageIter* iter, uint32_t* value) {
     }
     *value = static_cast<uint32_t>(temp);
     return true;
-  }
-
-  return false;
-}
-
-bool ReadIntLike(DBusMessageIter* iter, int* value) {
-  if (!iter || !value) {
-    return false;
-  }
-
-  if (dbus_message_iter_get_arg_type(iter) == DBUS_TYPE_INT32) {
-    int32_t temp = 0;
-    dbus_message_iter_get_basic(iter, &temp);
-    *value = static_cast<int>(temp);
-    return true;
-  }
-
-  uint32_t temp = 0;
-  if (ReadUint32Like(iter, &temp)) {
-    *value = static_cast<int>(temp);
-    return true;
-  }
-
-  return false;
-}
-
-bool ReadFirstStreamId(DBusMessageIter* variant, uint32_t* stream_id) {
-  if (!variant || !stream_id) {
-    return false;
-  }
-  if (dbus_message_iter_get_arg_type(variant) != DBUS_TYPE_ARRAY) {
-    return false;
-  }
-
-  DBusMessageIter streams;
-  dbus_message_iter_recurse(variant, &streams);
-  while (dbus_message_iter_get_arg_type(&streams) != DBUS_TYPE_INVALID) {
-    if (dbus_message_iter_get_arg_type(&streams) == DBUS_TYPE_STRUCT) {
-      DBusMessageIter stream;
-      dbus_message_iter_recurse(&streams, &stream);
-      uint32_t candidate = 0;
-      if (ReadUint32Like(&stream, &candidate) && candidate != 0) {
-        *stream_id = candidate;
-        return true;
-      }
-    }
-    dbus_message_iter_next(&streams);
-  }
-  return false;
-}
-
-bool ReadFirstStreamGeometry(DBusMessageIter* variant, int* width,
-                             int* height) {
-  if (!variant || !width || !height) {
-    return false;
-  }
-  if (dbus_message_iter_get_arg_type(variant) != DBUS_TYPE_ARRAY) {
-    return false;
-  }
-
-  int parsed_width = 0;
-  int parsed_height = 0;
-  DBusMessageIter streams;
-  dbus_message_iter_recurse(variant, &streams);
-  while (dbus_message_iter_get_arg_type(&streams) != DBUS_TYPE_INVALID) {
-    if (dbus_message_iter_get_arg_type(&streams) == DBUS_TYPE_STRUCT) {
-      DBusMessageIter stream;
-      dbus_message_iter_recurse(&streams, &stream);
-
-      if (dbus_message_iter_get_arg_type(&stream) == DBUS_TYPE_UINT32) {
-        dbus_message_iter_next(&stream);
-      }
-
-      if (dbus_message_iter_get_arg_type(&stream) == DBUS_TYPE_ARRAY) {
-        int stream_width = 0;
-        int stream_height = 0;
-        int logical_width = 0;
-        int logical_height = 0;
-        DBusMessageIter props;
-        dbus_message_iter_recurse(&stream, &props);
-        while (dbus_message_iter_get_arg_type(&props) != DBUS_TYPE_INVALID) {
-          if (dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY) {
-            DBusMessageIter prop_entry;
-            dbus_message_iter_recurse(&props, &prop_entry);
-
-            const char* prop_key = nullptr;
-            dbus_message_iter_get_basic(&prop_entry, &prop_key);
-            if (prop_key && dbus_message_iter_next(&prop_entry) &&
-                dbus_message_iter_get_arg_type(&prop_entry) ==
-                    DBUS_TYPE_VARIANT) {
-              DBusMessageIter prop_variant;
-              dbus_message_iter_recurse(&prop_entry, &prop_variant);
-              if (dbus_message_iter_get_arg_type(&prop_variant) ==
-                  DBUS_TYPE_STRUCT) {
-                DBusMessageIter size_iter;
-                int candidate_width = 0;
-                int candidate_height = 0;
-                dbus_message_iter_recurse(&prop_variant, &size_iter);
-                if (ReadIntLike(&size_iter, &candidate_width) &&
-                    dbus_message_iter_next(&size_iter) &&
-                    ReadIntLike(&size_iter, &candidate_height)) {
-                  if (strcmp(prop_key, "logical_size") == 0) {
-                    logical_width = candidate_width;
-                    logical_height = candidate_height;
-                  } else if (strcmp(prop_key, "size") == 0) {
-                    stream_width = candidate_width;
-                    stream_height = candidate_height;
-                  }
-                }
-              }
-            }
-          }
-          dbus_message_iter_next(&props);
-        }
-
-        parsed_width = logical_width > 0 ? logical_width : stream_width;
-        parsed_height = logical_height > 0 ? logical_height : stream_height;
-        if (parsed_width > 0 && parsed_height > 0) {
-          *width = parsed_width;
-          *height = parsed_height;
-          return true;
-        }
-      }
-    }
-    dbus_message_iter_next(&streams);
   }
 
   return false;
@@ -546,17 +422,15 @@ bool PlatformMouseController::InitWaylandPortal() {
         dbus_connection_ = shared_session.connection;
         wayland_session_handle_ = shared_session.session_handle;
         wayland_touch_granted_ = shared_session.touch_granted;
-        wayland_absolute_stream_id_ = shared_session.stream_id;
-        wayland_portal_space_width_ = shared_session.width;
-        wayland_portal_space_height_ = shared_session.height;
+        wayland_absolute_stream_id_ = shared_session.stream.id;
+        wayland_portal_space_width_ = shared_session.stream.width;
+        wayland_portal_space_height_ = shared_session.stream.height;
+        wayland_absolute_scale_ = shared_session.stream.absolute_scale;
         last_display_index_ = -1;
-        last_norm_x_ = -1.0;
-        last_norm_y_ = -1.0;
         logged_wayland_display_info_ = false;
         last_logged_wayland_stream_ = 0;
         last_logged_wayland_width_ = 0;
         last_logged_wayland_height_ = 0;
-        wayland_absolute_mode_ = WaylandAbsoluteMode::kUnknown;
         wayland_absolute_disabled_logged_ = false;
         using_shared_wayland_session_ = true;
         LOG_INFO(
@@ -571,6 +445,7 @@ bool PlatformMouseController::InitWaylandPortal() {
   if (AcquireSharedWaylandPortalSession(true, &shared_session)) {
     return attach_shared_session(shared_session);
   }
+  if (require_shared_wayland_session_) return false;
 
   const auto wait_deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
@@ -791,9 +666,7 @@ bool PlatformMouseController::InitWaylandPortal() {
         }
 
         uint32_t granted_devices = 0;
-        uint32_t absolute_stream_id = 0;
-        int absolute_space_width = 0;
-        int absolute_space_height = 0;
+        WaylandPortalStream stream;
         DBusMessageIter dict;
         dbus_message_iter_recurse(results, &dict);
         while (dbus_message_iter_get_arg_type(&dict) != DBUS_TYPE_INVALID) {
@@ -810,9 +683,8 @@ bool PlatformMouseController::InitWaylandPortal() {
               if (strcmp(key, "devices") == 0) {
                 ReadUint32Like(&variant, &granted_devices);
               } else if (strcmp(key, "streams") == 0) {
-                ReadFirstStreamId(&variant, &absolute_stream_id);
-                ReadFirstStreamGeometry(&variant, &absolute_space_width,
-                                        &absolute_space_height);
+                stream = ReadWaylandPortalStream(
+                    dbus_connection_, wayland_session_handle_, &variant);
               }
             }
           }
@@ -827,15 +699,15 @@ bool PlatformMouseController::InitWaylandPortal() {
               granted_devices);
           return false;
         }
-        if (absolute_stream_id == 0) {
+        if (stream.id == 0) {
           LOG_ERROR(
               "RemoteDesktop.Start did not return a screencast stream id");
           return false;
         }
-        wayland_absolute_stream_id_ = absolute_stream_id;
-        wayland_portal_space_width_ = absolute_space_width;
-        wayland_portal_space_height_ = absolute_space_height;
-        wayland_absolute_mode_ = WaylandAbsoluteMode::kUnknown;
+        wayland_absolute_stream_id_ = stream.id;
+        wayland_portal_space_width_ = stream.width;
+        wayland_portal_space_height_ = stream.height;
+        wayland_absolute_scale_ = stream.absolute_scale;
         wayland_absolute_disabled_logged_ = false;
         LOG_INFO("Wayland mouse absolute stream id={}, portal_space={}x{}",
                  wayland_absolute_stream_id_, wayland_portal_space_width_,
@@ -860,13 +732,10 @@ bool PlatformMouseController::InitWaylandPortal() {
   }
 
   last_display_index_ = -1;
-  last_norm_x_ = -1.0;
-  last_norm_y_ = -1.0;
   logged_wayland_display_info_ = false;
   last_logged_wayland_stream_ = 0;
   last_logged_wayland_width_ = 0;
   last_logged_wayland_height_ = 0;
-  wayland_absolute_mode_ = WaylandAbsoluteMode::kUnknown;
   wayland_absolute_disabled_logged_ = false;
   return true;
 #else
@@ -898,17 +767,15 @@ void PlatformMouseController::CleanupWaylandPortal() {
   use_wayland_portal_ = false;
   wayland_session_handle_.clear();
   last_display_index_ = -1;
-  last_norm_x_ = -1.0;
-  last_norm_y_ = -1.0;
   logged_wayland_display_info_ = false;
   last_logged_wayland_stream_ = 0;
   last_logged_wayland_width_ = 0;
   last_logged_wayland_height_ = 0;
-  wayland_absolute_mode_ = WaylandAbsoluteMode::kUnknown;
   wayland_absolute_disabled_logged_ = false;
   wayland_absolute_stream_id_ = 0;
   wayland_portal_space_width_ = 0;
   wayland_portal_space_height_ = 0;
+  wayland_absolute_scale_ = 1.0;
   using_shared_wayland_session_ = false;
 }
 
@@ -942,141 +809,42 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
         }
         return -3;
       }
-      if (wayland_absolute_mode_ == WaylandAbsoluteMode::kDisabled) {
-        if (!wayland_absolute_disabled_logged_) {
-          wayland_absolute_disabled_logged_ = true;
-          LOG_ERROR(
-              "Wayland absolute pointer mode is unavailable for current "
-              "portal session");
-        }
-        return -3;
-      }
-
-      const DisplayInfo& display_info = display_info_list_[display_index];
-      const int width = display_info.width;
-      const int height = display_info.height;
+      const DisplayInfo& display = display_info_list_[display_index];
+      const int width = wayland_portal_space_width_ > 0
+                            ? wayland_portal_space_width_
+                            : display.width;
+      const int height = wayland_portal_space_height_ > 0
+                             ? wayland_portal_space_height_
+                             : display.height;
       if (width <= 1 || height <= 1 || !std::isfinite(mouse.x) ||
-          !std::isfinite(mouse.y)) return -2;
+          !std::isfinite(mouse.y))
+        return -2;
 
-      const double norm_x =
-          std::clamp(static_cast<double>(mouse.x), 0.0, 1.0);
-      const double norm_y =
-          std::clamp(static_cast<double>(mouse.y), 0.0, 1.0);
-
-      if (!require_absolute && last_display_index_ == display_index &&
-          std::abs(norm_x - last_norm_x_) < 1e-6 &&
-          std::abs(norm_y - last_norm_y_) < 1e-6) {
-        return 0;
-      }
-
-      const uint32_t stream = wayland_absolute_stream_id_;
-      const int portal_width =
-          wayland_portal_space_width_ > 0 ? wayland_portal_space_width_ : width;
-      const int portal_height = wayland_portal_space_height_ > 0
-                                    ? wayland_portal_space_height_
-                                    : height;
-      const double abs_x = norm_x * static_cast<double>(width);
-      const double abs_y = norm_y * static_cast<double>(height);
-      const double max_x = std::nextafter(static_cast<double>(width), 0.0);
-      const double max_y = std::nextafter(static_cast<double>(height), 0.0);
-      const double send_x = std::clamp(abs_x, 0.0, std::max(max_x, 0.0));
-      const double send_y = std::clamp(abs_y, 0.0, std::max(max_y, 0.0));
-      const bool outside_portal_bounds =
-          (portal_width > 0 && send_x >= static_cast<double>(portal_width)) ||
-          (portal_height > 0 && send_y >= static_cast<double>(portal_height));
-      const bool can_use_relative = last_display_index_ == display_index &&
-                                    last_norm_x_ >= 0.0 && last_norm_y_ >= 0.0;
-      const double rel_dx =
-          (norm_x - last_norm_x_) * static_cast<double>(portal_width);
-      const double rel_dy =
-          (norm_y - last_norm_y_) * static_cast<double>(portal_height);
-
-      auto accept_motion = [&]() {
-        last_display_index_ = display_index;
-        last_norm_x_ = norm_x;
-        last_norm_y_ = norm_y;
-        wayland_absolute_disabled_logged_ = false;
-        return 0;
-      };
-
-      auto try_relative_fallback = [&]() -> bool {
-        // Under fractional scaling, compositors such as GNOME/Mutter scale
-        // NotifyPointerMotionAbsolute in physical pixels (width x height) but
-        // bounds-check against logical portal_space (portal_width x
-        // portal_height), rejecting the right/bottom edge with Invalid position.
-        // Allow relative positioning there even for button events so clicks on
-        // top-right window controls are not dropped.
-        if (require_absolute && !outside_portal_bounds) {
-          return false;
-        }
-        if (can_use_relative) {
-          if (std::abs(rel_dx) < 1e-6 && std::abs(rel_dy) < 1e-6) {
-            return require_absolute;
-          }
-          return NotifyWaylandPointerMotion(rel_dx, rel_dy);
-        }
-        if (outside_portal_bounds && portal_width > 1 && portal_height > 1) {
-          const double anchor_x = std::clamp(
-              send_x, 0.0,
-              std::max(std::nextafter(static_cast<double>(portal_width), 0.0),
-                       0.0));
-          const double anchor_y = std::clamp(
-              send_y, 0.0,
-              std::max(std::nextafter(static_cast<double>(portal_height), 0.0),
-                       0.0));
-          if (NotifyWaylandPointerMotionAbsolute(stream, anchor_x, anchor_y)) {
-            const double rem_dx = (send_x - anchor_x) *
-                                  static_cast<double>(portal_width) /
-                                  static_cast<double>(width);
-            const double rem_dy = (send_y - anchor_y) *
-                                  static_cast<double>(portal_height) /
-                                  static_cast<double>(height);
-            if ((std::abs(rem_dx) < 1e-6 && std::abs(rem_dy) < 1e-6) ||
-                NotifyWaylandPointerMotion(rem_dx, rem_dy)) {
-              return true;
-            }
-          }
-        }
-        return false;
-      };
-
-      if (wayland_absolute_mode_ == WaylandAbsoluteMode::kDisabled) {
-        if (try_relative_fallback()) {
-          return accept_motion();
-        }
+      const double scale = wayland_absolute_scale_;
+      const auto target = WaylandPointerPosition::FromNormalized(
+          mouse.x, mouse.y, width, height, scale);
+      const auto* previous = last_display_index_ == display_index
+                                 ? &last_wayland_position_
+                                 : nullptr;
+      const bool sent = target.Send(
+          width, height, scale, previous, require_absolute, pressed_buttons_ != 0,
+          [this](double x, double y) {
+            return NotifyWaylandPointerMotionAbsolute(wayland_absolute_stream_id_, x, y);
+          },
+          [this](double dx, double dy) { return NotifyWaylandPointerMotion(dx, dy); });
+      if (!sent) {
+        // The absolute step can succeed even when the relative step fails.
+        last_display_index_ = -1;
         if (!wayland_absolute_disabled_logged_) {
           wayland_absolute_disabled_logged_ = true;
-          LOG_ERROR("NotifyPointerMotionAbsolute rejected by portal backend");
+          LOG_ERROR("Wayland portal pointer positioning failed");
         }
         return -3;
       }
-
-      if (wayland_absolute_mode_ == WaylandAbsoluteMode::kPixels) {
-        if (NotifyWaylandPointerMotionAbsolute(stream, send_x, send_y)) {
-          return accept_motion();
-        }
-        if (try_relative_fallback()) {
-          return accept_motion();
-        }
-      } else if (wayland_absolute_mode_ == WaylandAbsoluteMode::kUnknown) {
-        if (NotifyWaylandPointerMotionAbsolute(stream, send_x, send_y)) {
-          wayland_absolute_mode_ = WaylandAbsoluteMode::kPixels;
-          LOG_INFO(
-              "Wayland absolute pointer mode selected: pixel coordinates "
-              "(pointer space {}x{})",
-              width, height);
-          return accept_motion();
-        }
-        if (try_relative_fallback()) {
-          return accept_motion();
-        }
-      }
-
-      if (!wayland_absolute_disabled_logged_) {
-        wayland_absolute_disabled_logged_ = true;
-        LOG_ERROR("NotifyPointerMotionAbsolute rejected by portal backend");
-      }
-      return -3;
+      last_display_index_ = display_index;
+      last_wayland_position_ = target;
+      wayland_absolute_disabled_logged_ = false;
+      return 0;
     }
     case MouseFlag::left_down:
       if (!NotifyWaylandPointerButton(kBtnLeft, kPointerPressed)) {

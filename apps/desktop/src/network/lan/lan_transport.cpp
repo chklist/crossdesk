@@ -213,6 +213,7 @@ struct Transport::Channel::State {
   std::mutex budget_mutex;
   size_t sent_count = 0, sent_bytes = 0, received_count = 0, received_bytes = 0;
   bool authenticated = false, opened = false, terminal = false;
+  std::function<bool()> media_active;
   Clock::time_point created = Clock::now(), last_ping = Clock::now(),
                     ping_sent{}, ping_window = Clock::now();
   unsigned inbound_pings = 0;
@@ -223,6 +224,8 @@ struct Transport::Channel::State {
   std::string candidate_address;
   bool selected = false;
 };
+bool Transport::Channel::Closing() const { return state && state->closing; }
+
 struct Transport::Impl {
   asio::io_context io;
   asio::executor_work_guard<asio::io_context::executor_type> work{
@@ -259,6 +262,32 @@ struct Transport::Impl {
   std::set<uint64_t> retired_listeners;
   std::mutex event_mutex;
   std::vector<Event> events;
+#ifdef _WIN32
+  Clock::time_point last_poll = Clock::now();  // Protected by event_mutex.
+
+  void ReleaseStalledListeners(Clock::time_point now) {
+    std::unique_lock lock(event_mutex);
+    if (now - last_poll < std::chrono::seconds(30)) return;
+    // An ordinary disconnect must leave the listening endpoint available.
+    // Only yield it if the owner cannot process new admissions and there
+    // is no live controller. Do not disturb a simultaneous outgoing dial.
+    std::vector<ChannelPtr> stale;
+    for (const auto& [_, channel] : channels) {
+      const auto& state = *channel->state;
+      if (!channel->incoming || state.closing) continue;
+      if (state.authenticated && state.media_active && state.media_active()) return;
+      stale.push_back(channel);
+    }
+    for (const auto& [id, server] : servers) {
+      if (!retired_listeners.insert(id).second) continue;
+      Error error;
+      server->stop_listening(error);
+      events.push_back({Event::ListenerStopped, {}, {}, id});
+    }
+    lock.unlock();
+    for (auto& channel : stale) Abort(channel);
+  }
+#endif
   Impl() {
     Tick();
     thread = std::thread([this] { io.run(); });
@@ -332,6 +361,11 @@ struct Transport::Impl {
         } else
           ++it;
       }
+#ifdef _WIN32
+      // Keep newly stopped servers alive until the cancelled accept has
+      // returned to the I/O loop, even if there were no inbound channels.
+      ReleaseStalledListeners(now);
+#endif
       Tick();
     });
   }
@@ -959,10 +993,11 @@ bool Transport::Send(const ChannelPtr& c, std::string message,
   });
   return true;
 }
-void Transport::Authenticated(const ChannelPtr& c) {
-  asio::post(impl_->io, [this, c] {
+void Transport::Authenticated(const ChannelPtr& c, std::function<bool()> media_active) {
+  asio::post(impl_->io, [this, c, active = std::move(media_active)]() mutable {
     if (c->incoming && !c->state->terminal && !c->state->authenticated) {
       c->state->authenticated = true;
+      c->state->media_active = std::move(active);
       --impl_->preauth;
     }
   });
@@ -979,6 +1014,9 @@ void Transport::Close(const ChannelPtr& c) {
 }
 std::vector<Transport::Event> Transport::Poll() {
   std::lock_guard lock(impl_->event_mutex);
+#ifdef _WIN32
+  impl_->last_poll = Clock::now();
+#endif
   std::vector<Event> result;
   result.swap(impl_->events);
   return result;
