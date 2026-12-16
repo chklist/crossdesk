@@ -10,9 +10,11 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#include <map>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "remote_action.h"
@@ -47,12 +49,15 @@ class Thumbnail {
     std::string controller_id;
     bool incoming_lan = false;
     int64_t connected_at = 0;
+    // A legacy LAN record is keyed by this identifier rather than its address.
+    std::string legacy_device_id;
   };
 
  public:
   Thumbnail(std::string save_path);
   explicit Thumbnail(std::string save_path, unsigned char* aes128_key,
                      unsigned char* aes128_iv);
+  bool Available() const { return available_; }
 
   // Serialized with writes so disabling also clears any in-flight preview.
   int SetSavePreviews(bool enabled);
@@ -70,6 +75,7 @@ class Thumbnail {
   int SaveIncomingConnection(const RecentConnection& connection,
                              uint64_t generation);
 
+  // A partial read can still populate the UI. Migration requires a zero result.
   int LoadThumbnail(
       std::vector<std::pair<std::string, Thumbnail::RecentConnection>>&
           recent_connections);
@@ -105,13 +111,9 @@ class Thumbnail {
   }
 
  private:
-  int LoadThumbnailLocked(
-      std::vector<std::pair<std::string, RecentConnection>>& connections);
-  bool WriteRecord(const RecentConnection& connection);
+  bool WriteRecord(const RecentConnection& connection,
+                   std::optional<std::filesystem::file_time_type> modified = {});
   bool ReadRecord(const std::filesystem::path& path, RecentConnection* connection);
-
-  std::vector<std::filesystem::path> FindThumbnailPath(
-      const std::filesystem::path& directory);
 
   std::string AES_encrypt(const std::string& plaintext, unsigned char* key,
                           unsigned char* iv);
@@ -125,7 +127,8 @@ class Thumbnail {
   std::mutex generation_mutex_;
   std::unordered_map<std::string, uint64_t> generations_;
   bool save_previews_ = true;
-  std::string save_path_ = "thumbnails/";
+  const std::string save_path_;
+  const bool available_;
 
   unsigned char aes128_key_[16];
   unsigned char aes128_iv_[16];

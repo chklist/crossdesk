@@ -90,8 +90,13 @@ std::shared_ptr<spdlog::logger> get_logger() {
 
     // Reuse the same rotation set across restarts. Timestamped base names
     // give each launch its own backups and let the directory grow forever.
-    auto file_sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
-        g_log_dir + "/" + g_logger_name + ".log", 5 * 1024 * 1024, 3);
+    std::shared_ptr<spdlog::sinks::rotating_file_sink_mt> file_sink;
+    try {
+      file_sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+          g_log_dir + "/" + g_logger_name + ".log", 5 * 1024 * 1024, 3);
+    } catch (const spdlog::spdlog_ex&) {
+      // The log directory can be unavailable before the UI starts.
+    }
 
     std::vector<spdlog::sink_ptr> sinks;
 #if defined(__OHOS__)
@@ -99,7 +104,7 @@ std::shared_ptr<spdlog::logger> get_logger() {
 #else
     sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
 #endif
-    sinks.push_back(file_sink);
+    if (file_sink) sinks.push_back(file_sink);
 
     auto logger = std::make_shared<spdlog::logger>(g_logger_name, sinks.begin(),
                                                    sinks.end());
@@ -113,7 +118,11 @@ std::shared_ptr<spdlog::logger> get_logger() {
     logger->info("Build identity: CrossDesk={} ({}) MiniRTC={} ({})",
                  identity.crossdesk_revision, identity.crossdesk_state,
                  identity.minirtc_revision, identity.minirtc_state);
-    SPDLOG_LOGGER_DEBUG(logger, "Log file: {}", file_sink->filename());
+    if (file_sink) {
+      SPDLOG_LOGGER_DEBUG(logger, "Log file: {}", file_sink->filename());
+    } else {
+      logger->warn("Cannot open a log file in {}", g_log_dir);
+    }
     g_logger = std::move(logger);
   });
 

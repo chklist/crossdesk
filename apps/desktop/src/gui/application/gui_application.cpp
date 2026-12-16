@@ -80,6 +80,7 @@
 #include "platform/windows/service/interactive_desktop.h"
 #include "platform/windows/service/unattended_config.h"
 #elif defined(__APPLE__)
+#include "platform/macos/runtime_daemon.h"
 #include "platform/macos/gui/tray/mac_tray.h"
 #include "platform/macos/gui/video_frame_scheduler.h"
 #include "platform/window_drag.h"
@@ -1294,17 +1295,19 @@ int GuiApplication::Run(bool login_launch) {
 
   LOG_INFO("CrossDesk version: {} (Slint UI)", CROSSDESK_VERSION);
 
-#if defined(__linux__) && !defined(__OHOS__)
-  try {
-    if (!InitializeSettings()) return -1;
-  } catch (const std::system_error&) {
-    // Credential I/O errors are logged by SettingsManager. Exit cleanly rather
-    // than initializing a new identity or crashing with an uncaught exception.
+  if (!InitializeSettings()) {
+#ifdef __APPLE__
+    // Retrying the same inaccessible identity directory would loop on login.
+    platform::MacRuntimeDaemon::Instance().Shutdown(false);
+    if (!login_launch) {
+      const auto message = localization::Literal(
+          "无法加载或保存设备身份。请检查以下目录及其读写权限，然后重新打开 CrossDesk。",
+          static_cast<int>(config_center_->GetLanguage())) + "\n\n" + cache_path_;
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "CrossDesk", message.c_str(), nullptr);
+    }
+#endif
     return -1;
   }
-#else
-  if (!InitializeSettings()) return -1;
-#endif
 #ifdef _WIN32
   // Older credential caches and trust stores are available after settings initialization.
   MigrateServiceAutostart(true);
@@ -1376,8 +1379,15 @@ int GuiApplication::Run(bool login_launch) {
 void GuiApplication::InitializeLogger() { InitLogger(exec_log_path_); }
 
 bool GuiApplication::InitializeSettings() {
-  settings_.Load();
-  if (!settings_.UpgradeHistory()) return false;
+  try {
+    if (settings_.Load() != 0) return false;
+  } catch (const std::exception& error) {
+    LOG_ERROR("Could not initialize local settings in '{}': {}", cache_path_, error.what());
+    return false;
+  }
+  if (!settings_.UpgradeHistory()) {
+    LOG_WARN("History migration incomplete, will retry on next startup");
+  }
   settings_.InitializeHistory();
   settings_.ApplyPreviewPreference();
   ReloadRecentConnections();

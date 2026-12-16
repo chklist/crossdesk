@@ -17,10 +17,10 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "libyuv.h"
@@ -34,6 +34,18 @@
 
 namespace crossdesk {
 namespace {
+
+bool OpenHistoryDirectory(const std::string& directory) {
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (!error) {
+    // An existing directory may still deny access to its contents.
+    const std::filesystem::directory_iterator probe(directory, error);
+  }
+  if (!error) return true;
+  LOG_WARN("Cannot open history directory '{}': {}", directory, error.message());
+  return false;
+}
 
 // Keep enough detail for high-DPI cards, independently of the display used
 // when the session closes. Preserve the source aspect ratio without bars.
@@ -68,25 +80,19 @@ bool ScaleNv12ToABGR(const char* src, int src_w, int src_h, int dst_w,
 
 }  // namespace
 
-Thumbnail::Thumbnail(std::string save_path) {
-  if (!save_path.empty()) {
-    save_path_ = save_path;
-  }
-
+Thumbnail::Thumbnail(std::string save_path)
+    : save_path_(save_path.empty() ? "thumbnails/" : std::move(save_path)),
+      available_(OpenHistoryDirectory(save_path_)) {
   RAND_bytes(aes128_key_, sizeof(aes128_key_));
   RAND_bytes(aes128_iv_, sizeof(aes128_iv_));
-  std::filesystem::create_directories(save_path_);
 }
 
 Thumbnail::Thumbnail(std::string save_path, unsigned char* aes128_key,
-                     unsigned char* aes128_iv) {
-  if (!save_path.empty()) {
-    save_path_ = save_path;
-  }
-
+                     unsigned char* aes128_iv)
+    : save_path_(save_path.empty() ? "thumbnails/" : std::move(save_path)),
+      available_(OpenHistoryDirectory(save_path_)) {
   std::memcpy(aes128_key_, aes128_key, sizeof(aes128_key_));
   std::memcpy(aes128_iv_, aes128_iv, sizeof(aes128_iv_));
-  std::filesystem::create_directories(save_path_);
 }
 
 namespace {
@@ -94,6 +100,19 @@ namespace {
 bool IsIncomingRecordId(const std::string& id) {
   return id.size() == 73 && id.compare(0, 9, "incoming-") == 0 &&
          id.find_first_not_of("0123456789abcdef", 9) == std::string::npos;
+}
+
+bool IsHistoryFile(const std::filesystem::path& path) {
+  const auto id = path.stem().string();
+  return Thumbnail::IsLanRecordId(id) || IsIncomingRecordId(id);
+}
+
+bool RemovePreview(const std::filesystem::directory_entry& entry) {
+  const auto& path = entry.path();
+  std::error_code error;
+  if (path.extension() == ".png" && IsHistoryFile(path) && entry.is_regular_file())
+    std::filesystem::remove(path, error);
+  return !error;
 }
 
 bool SetConnectionTime(const std::filesystem::path& path, int64_t connected_at) {
@@ -165,19 +184,23 @@ uint64_t Thumbnail::ClaimRecordGeneration(const std::string& id,
 }
 
 bool Thumbnail::ImportRecord(const RecentConnection& record,
-                             std::filesystem::file_time_type modified) {
+                             std::filesystem::file_time_type modified) try {
+  if (!available_ || (!IsLanRecordId(record.remote_id) &&
+                      !IsIncomingRecordId(record.remote_id))) return false;
   std::lock_guard lock(mutex_);
   const auto path = std::filesystem::path(save_path_) / (record.remote_id + ".json");
-  if (std::filesystem::exists(path)) {
+  if (std::filesystem::exists(std::filesystem::symlink_status(path))) {
     RecentConnection existing;
     return ReadRecord(path, &existing);
   }
-  if (!WriteRecord(record)) return false;
-  std::filesystem::last_write_time(path, modified);
-  return true;
+  return WriteRecord(record, modified);
+} catch (const std::filesystem::filesystem_error& error) {
+  LOG_WARN("Cannot import history into '{}': {}", save_path_, error.code().message());
+  return false;
 }
 
-bool Thumbnail::WriteRecord(const RecentConnection& connection) {
+bool Thumbnail::WriteRecord(const RecentConnection& connection,
+                            std::optional<std::filesystem::file_time_type> modified) {
   nlohmann::json record = {{"version", 3},
                            {"remote_id", connection.remote_id},
                            {"host_name", connection.remote_host_name},
@@ -194,6 +217,8 @@ bool Thumbnail::WriteRecord(const RecentConnection& connection) {
     record["kind"] = "lan_direct";
     record["lan"] = {{"address", connection.lan.address},
                      {"port", connection.lan.port}};
+    if (!connection.legacy_device_id.empty())
+      record["lan"]["device_id"] = connection.legacy_device_id;
     record["password"] = domain ? "" : password;
     if (domain && connection.remember_password) {
       if (!lan::ValidFingerprint(connection.lan.fingerprint)) return false;
@@ -205,19 +230,24 @@ bool Thumbnail::WriteRecord(const RecentConnection& connection) {
   }
   const auto path =
       std::filesystem::path(save_path_) / (connection.remote_id + ".json");
-  const auto temporary = path.string() + ".tmp";
+  auto temporary = path;
+  temporary += ".tmp";
+  std::error_code error;
   std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+  if (!output) return false;
   output << record.dump();
   output.close();
-  if (!output) return false;
-  std::error_code error;
-  if (!connection.controller_id.empty() && !SetConnectionTime(temporary, connection.connected_at)) {
+  // Set the timestamp before publication. A retry must never mistake an
+  // incomplete import for an existing destination record.
+  if (modified) std::filesystem::last_write_time(temporary, *modified, error);
+  if (!output || error || (!modified && !connection.controller_id.empty() &&
+                            !SetConnectionTime(temporary, connection.connected_at))) {
     std::filesystem::remove(temporary, error);
     return false;
   }
 #ifdef _WIN32
   // Windows rename does not replace an existing destination.
-  if (!MoveFileExW(std::filesystem::path(temporary).c_str(), path.c_str(),
+  if (!MoveFileExW(temporary.c_str(), path.c_str(),
                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     std::filesystem::remove(temporary, error);
     return false;
@@ -234,9 +264,11 @@ bool Thumbnail::WriteRecord(const RecentConnection& connection) {
 
 bool Thumbnail::ReadRecord(const std::filesystem::path& path,
                            RecentConnection* connection) {
+  if (!std::filesystem::is_regular_file(path)) return false;
   std::ifstream input(path, std::ios::binary);
+  if (!input) return false;
   const auto record = nlohmann::json::parse(input, nullptr, false);
-  if (!record.is_object()) return false;
+  if (input.bad() || !record.is_object()) return false;
   try {
     connection->remote_id = record.value("remote_id", "");
     if (path.stem() != connection->remote_id) return false;
@@ -258,6 +290,7 @@ bool Thumbnail::ReadRecord(const std::filesystem::path& path,
     const auto legacy_device = target.value("device_id", "");
     const bool legacy_id = legacy_device.size() == 32 &&
         connection->remote_id == "lan-" + Digest("lan_direct/" + legacy_device);
+    if (legacy_id) connection->legacy_device_id = legacy_device;
     if (!IsLanRecordId(connection->remote_id) ||
         (!legacy_id &&
          connection->remote_id !=
@@ -307,19 +340,24 @@ bool Thumbnail::ReadRecord(const std::filesystem::path& path,
   }
 }
 
-int Thumbnail::SetSavePreviews(bool enabled) {
+int Thumbnail::SetSavePreviews(bool enabled) try {
   std::lock_guard lock(mutex_);
   save_previews_ = enabled;
+  if (!available_) return -1;
   if (enabled) return 0;
-  // Migrate legacy filenames before removing their image contents, preserving
-  // credentials, names and recency even when previews have never been enabled.
-  std::vector<std::pair<std::string, RecentConnection>> connections;
-  return LoadThumbnailLocked(connections);
+  // Deleting a preview must never require rewriting its metadata.
+  int result = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(save_path_))
+    if (!RemovePreview(entry)) result = -1;
+  return result;
+} catch (const std::filesystem::filesystem_error& error) {
+  LOG_WARN("Cannot clear history previews in '{}': {}", save_path_, error.code().message());
+  return -1;
 }
 
 int Thumbnail::SaveIncomingConnection(const RecentConnection& connection,
-                                      uint64_t generation) {
-  if (!connection.incoming_lan || connection.connected_at <= 0 ||
+                                      uint64_t generation) try {
+  if (!available_ || !connection.incoming_lan || connection.connected_at <= 0 ||
       !IsIncomingRecordId(connection.remote_id) ||
       connection.remote_id != IncomingRecordId(connection.controller_id))
     return -1;
@@ -328,8 +366,8 @@ int Thumbnail::SaveIncomingConnection(const RecentConnection& connection,
   RecentConnection previous;
   const auto path =
       std::filesystem::path(save_path_) / (connection.remote_id + ".json");
-  const bool exists = ReadRecord(path, &previous);
-  if (!exists) previous = {};
+  const bool exists = std::filesystem::exists(std::filesystem::symlink_status(path));
+  if (exists && !ReadRecord(path, &previous)) return -1;
   if (exists && connection.connected_at < previous.connected_at) return 0;
 
   RecentConnection updated;
@@ -346,13 +384,17 @@ int Thumbnail::SaveIncomingConnection(const RecentConnection& connection,
       updated.platform == previous.platform)
     return 0;
   return WriteRecord(updated) ? 0 : -1;
+} catch (const std::filesystem::filesystem_error& error) {
+  LOG_WARN("Cannot save incoming history in '{}': {}", save_path_, error.code().message());
+  return -1;
 }
 
 int Thumbnail::SaveToThumbnail(const char* nv12, int width, int height,
                                const std::string& remote_id,
                                const std::string& host_name,
                                const std::string& password,
-                               HostPlatform platform, const LanTarget* lan, uint64_t generation) {
+                               HostPlatform platform, const LanTarget* lan, uint64_t generation) try {
+  if (!available_) return -1;
   std::lock_guard lock(mutex_);
   if (generation != RecordGeneration(remote_id)) return 0;
   // Successful connections are history even without saved credentials.
@@ -360,9 +402,9 @@ int Thumbnail::SaveToThumbnail(const char* nv12, int width, int height,
       remote_id != LanRecordId(lan->address, lan->port))
     return -1;
   RecentConnection connection;
-  if (!ReadRecord(std::filesystem::path(save_path_) / (remote_id + ".json"),
-                  &connection))
-    connection = {};
+  const auto path = std::filesystem::path(save_path_) / (remote_id + ".json");
+  if (std::filesystem::exists(std::filesystem::symlink_status(path)) &&
+      !ReadRecord(path, &connection)) return -1;
   connection.remote_id = remote_id;
   if (!host_name.empty()) connection.remote_host_name = host_name;
   connection.lan = lan ? *lan : LanTarget{};
@@ -389,53 +431,53 @@ int Thumbnail::SaveToThumbnail(const char* nv12, int width, int height,
     if (error) return -1;
   }
   return 0;
+} catch (const std::filesystem::filesystem_error& error) {
+  LOG_WARN("Cannot save history in '{}': {}", save_path_, error.code().message());
+  return -1;
 }
 
 int Thumbnail::LoadThumbnail(
-    std::vector<std::pair<std::string, RecentConnection>>& recent_connections) {
+    std::vector<std::pair<std::string, RecentConnection>>& recent_connections) try {
   std::lock_guard lock(mutex_);
-  return LoadThumbnailLocked(recent_connections);
-}
-
-int Thumbnail::LoadThumbnailLocked(
-    std::vector<std::pair<std::string, RecentConnection>>& recent_connections) {
   recent_connections.clear();
+  if (!available_) return -1;
   int result = 0;
-  std::map<std::string, RecentConnection> records;
-  const auto paths = FindThumbnailPath(save_path_);
-  for (const auto& path : paths) {
-    if (path.extension() != ".json") continue;
-    RecentConnection connection;
-    if (ReadRecord(path, &connection))
-      records.emplace(connection.remote_id, connection);
+  // Snapshot timestamps once. Sorting must not perform I/O or observe
+  // different orderings as files change.
+  std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> paths;
+  for (const auto& entry : std::filesystem::directory_iterator(save_path_)) {
+    const auto& path = entry.path();
+    if (!save_previews_ && !RemovePreview(entry)) result = -1;
+    if (path.extension() != ".json" || !IsHistoryFile(path)) continue;
+    paths.emplace_back(entry.last_write_time(), path);
   }
-  // Sort by metadata timestamps, unaffected by preview deletion or migration.
-  for (const auto& path : FindThumbnailPath(save_path_)) {
-    if (path.extension() == ".json") {
-      const auto it = records.find(path.stem().string());
-      if (it != records.end()) {
-        recent_connections.emplace_back(ConnectionKey(it->second), it->second);
-      }
-    } else if (!save_previews_ && path.extension() == ".png" &&
-               (IsLanRecordId(path.stem().string()) ||
-                IsIncomingRecordId(path.stem().string()))) {
-      std::error_code error;
-      std::filesystem::remove(path, error);
-      if (error) result = -1;
+  std::sort(paths.rbegin(), paths.rend());
+  for (const auto& [_, path] : paths) {
+    RecentConnection connection;
+    if (!ReadRecord(path, &connection)) {
+      // Show other valid entries, but never mark a partial migration complete.
+      result = -1;
+      continue;
     }
+    recent_connections.emplace_back(ConnectionKey(connection), std::move(connection));
   }
   return result;
+} catch (const std::filesystem::filesystem_error& error) {
+  // Legacy filenames can contain credentials. Log only the directory.
+  LOG_WARN("Cannot load history in '{}': {}", save_path_, error.code().message());
+  return -1;
 }
 
 bool Thumbnail::DecodeImage(const std::filesystem::path& image_path,
                             int target_width, int target_height,
                             std::vector<unsigned char>* rgba, int* width,
-                            int* height) const {
+                            int* height) const try {
   if (!rgba || !width || !height || target_width <= 0 || target_height <= 0) {
     return false;
   }
   rgba->clear();
   *width = *height = 0;
+  if (!available_) return false;
   int source_width = 0, source_height = 0, channels = 0;
   std::unique_lock lock(mutex_);
   const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> pixels(
@@ -492,9 +534,13 @@ bool Thumbnail::DecodeImage(const std::filesystem::path& image_path,
   *width = output_width;
   *height = output_height;
   return true;
+} catch (const std::filesystem::filesystem_error& error) {
+  LOG_WARN("Cannot load preview in '{}': {}", save_path_, error.code().message());
+  return false;
 }
 
 int Thumbnail::DeleteThumbnail(const std::string& filename_keyword) try {
+  if (!available_) return -1;
   std::lock_guard lock(mutex_);
   if (IsLanRecordId(filename_keyword) || IsIncomingRecordId(filename_keyword)) {
     ClaimRecordGeneration(filename_keyword);
@@ -509,31 +555,8 @@ int Thumbnail::DeleteThumbnail(const std::string& filename_keyword) try {
   return -1;
 }
 
-std::vector<std::filesystem::path> Thumbnail::FindThumbnailPath(
-    const std::filesystem::path& directory) {
-  std::vector<std::filesystem::path> thumbnails_path;
-
-  if (!std::filesystem::is_directory(directory)) {
-    LOG_ERROR("Thumbnail directory does not exist");
-    return thumbnails_path;
-  }
-
-  for (const auto& entry : std::filesystem::directory_iterator(directory)) {
-    if (entry.is_regular_file()) {
-      thumbnails_path.push_back(entry.path());
-    }
-  }
-
-  std::sort(thumbnails_path.begin(), thumbnails_path.end(),
-            [](const std::filesystem::path& a, const std::filesystem::path& b) {
-              return std::filesystem::last_write_time(a) >
-                     std::filesystem::last_write_time(b);
-            });
-
-  return thumbnails_path;
-}
-
-int Thumbnail::DeleteAllFilesInDirectory() {
+int Thumbnail::DeleteAllFilesInDirectory() try {
+  if (!available_) return -1;
   std::lock_guard lock(mutex_);
   if (std::filesystem::exists(save_path_) &&
       std::filesystem::is_directory(save_path_)) {
@@ -544,6 +567,9 @@ int Thumbnail::DeleteAllFilesInDirectory() {
     }
     return 0;
   }
+  return -1;
+} catch (const std::filesystem::filesystem_error& error) {
+  LOG_WARN("Cannot clear history in '{}': {}", save_path_, error.code().message());
   return -1;
 }
 
