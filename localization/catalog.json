@@ -9394,19 +9394,19 @@
       "tr": "Cihaz",
       "he": "מכשיר"
     },
-    "设备 / ID": {
-      "zh-Hans": "设备 / ID",
-      "en": "Device / ID",
-      "ru": "Устройство / ID",
-      "zh-Hant": "裝置 / ID",
-      "ja": "デバイス/ID",
-      "ko": "기기/ID",
-      "de": "Gerät / ID",
-      "fr": "Appareil/ID",
-      "es": "Dispositivo/ID",
-      "pt-BR": "Dispositivo/ID",
-      "tr": "Cihaz / Kimlik",
-      "he": "מכשיר / מזהה"
+    "设备 / 地址": {
+      "zh-Hans": "设备 / 地址",
+      "en": "Device / Address",
+      "ru": "Устройство / Адрес",
+      "zh-Hant": "裝置 / 位址",
+      "ja": "デバイス / アドレス",
+      "ko": "기기 / 주소",
+      "de": "Gerät / Adresse",
+      "fr": "Appareil / Adresse",
+      "es": "Dispositivo / Dirección",
+      "pt-BR": "Dispositivo / Endereço",
+      "tr": "Cihaz / Adres",
+      "he": "מכשיר / כתובת"
     },
     "设备 ID": {
       "zh-Hans": "设备 ID",
@@ -15777,6 +15777,62 @@
       "pt-BR": "{0} bytes",
       "tr": "{0} bayt",
       "he": "{0} בתים"
+    },
+    "屏幕共享已结束。请重新连接，并在被控端确认共享。": {
+      "zh-Hans": "屏幕共享已结束。请重新连接，并在被控端确认共享。",
+      "en": "Screen sharing ended. Reconnect and confirm sharing on the remote device.",
+      "ru": "Показ экрана завершён. Подключитесь снова и подтвердите показ на удалённом устройстве.",
+      "zh-Hant": "螢幕共享已結束。請重新連線，並在被控端確認共享。",
+      "ja": "画面共有が終了しました。再接続し、接続先で画面共有を許可してください。",
+      "ko": "화면 공유가 종료되었습니다. 다시 연결한 후 원격 기기에서 화면 공유를 허용하세요.",
+      "de": "Die Bildschirmfreigabe wurde beendet. Verbinden Sie sich erneut und bestätigen Sie die Freigabe auf dem entfernten Gerät.",
+      "fr": "Le partage d’écran a pris fin. Reconnectez-vous et confirmez le partage sur l’appareil distant.",
+      "es": "Se ha detenido el uso compartido de la pantalla. Vuelve a conectarte y confirma el uso compartido en el dispositivo remoto.",
+      "pt-BR": "O compartilhamento de tela terminou. Reconecte-se e confirme o compartilhamento no dispositivo remoto.",
+      "tr": "Ekran paylaşımı sona erdi. Yeniden bağlanıp uzak cihazda paylaşımı onaylayın.",
+      "he": "שיתוף המסך הסתיים. יש להתחבר מחדש ולאשר את השיתוף במכשיר המרוחק."
+    },
+    "采集所有音频输出设备": {
+      "zh-Hans": "采集所有音频输出设备",
+      "en": "Capture all audio outputs",
+      "ru": "Захватывать звук со всех выходов",
+      "zh-Hant": "擷取所有音訊輸出裝置",
+      "ja": "すべての音声出力をキャプチャ",
+      "ko": "모든 오디오 출력 캡처",
+      "de": "Alle Audioausgänge erfassen",
+      "fr": "Capturer toutes les sorties audio",
+      "es": "Capturar todas las salidas de audio",
+      "pt-BR": "Capturar todas as saídas de áudio",
+      "tr": "Tüm ses çıkışlarını yakala",
+      "he": "לכידת כל יציאות השמע"
+    },
+    "关闭时只采集系统默认播放设备的声音。开启后也会采集其他输出，可能包括混音软件转发的麦克风声音。": {
+      "zh-Hans": "关闭时只采集系统默认播放设备的声音。开启后也会采集其他输出，可能包括混音软件转发的麦克风声音。",
+      "en": "When off, only the default playback device is shared. Turn this on to include other outputs, which may carry microphone audio from a mixer.",
+      "ru": "Обычно передаётся только звук с выхода по умолчанию. Если включить эту настройку, будут слышны и другие выходы, в том числе звук микрофона, направленный на них микшером.",
+      "zh-Hant": "關閉時只擷取系統預設播放裝置的聲音。開啟後也會擷取其他輸出，可能包括混音軟體轉送的麥克風聲音。",
+      "ja": "通常はシステムの既定の出力だけを共有します。オンにすると他の出力も共有され、ミキサー経由のマイク音声が含まれる場合があります。",
+      "ko": "기본적으로 시스템 기본 출력만 공유합니다. 켜면 다른 출력도 공유하며 믹서를 거친 마이크 소리가 포함될 수 있습니다.",
+      "de": "Standardmäßig wird nur der Standardausgang des Systems übertragen. Bei Aktivierung werden auch andere Ausgänge übertragen, etwa Mikrofonsignale aus einem Audiomixer.",
+      "fr": "Seule la sortie par défaut du système est partagée. Activez cette option pour partager les autres sorties, qui peuvent inclure le son du micro transmis par un mixeur.",
+      "es": "Solo se comparte la salida predeterminada del sistema. Activa esta opción para compartir las demás salidas, que pueden incluir el audio del micrófono enviado por un mezclador.",
+      "pt-BR": "Por padrão, apenas a saída padrão do sistema é compartilhada. Ative para compartilhar as outras saídas, que podem incluir áudio do microfone enviado por um mixer.",
+      "tr": "Normalde yalnızca sistemin varsayılan çıkışı paylaşılır. Bu ayarı açarsanız diğer çıkışlar da paylaşılır. Bunlar mikserin yönlendirdiği mikrofon sesini içerebilir.",
+      "he": "כברירת מחדל משותפת רק יציאת השמע הראשית של המערכת. הפעלת האפשרות תשתף גם יציאות אחרות, שעשויות לכלול שמע מהמיקרופון שמנותב דרך מיקסר."
+    },
+    "无法加载或保存设备身份。请检查以下目录及其读写权限，然后重新打开 CrossDesk。": {
+      "zh-Hans": "无法加载或保存设备身份。请检查以下目录及其读写权限，然后重新打开 CrossDesk。",
+      "en": "Could not load or save the device identity. Check the folder below and its read and write permissions, then reopen CrossDesk.",
+      "ru": "Не удалось загрузить или сохранить данные устройства. Проверьте указанную ниже папку и права на чтение и запись, затем снова откройте CrossDesk.",
+      "zh-Hant": "無法載入或儲存裝置身分。請檢查以下資料夾及其讀寫權限，然後重新開啟 CrossDesk。",
+      "ja": "デバイスの識別情報を読み込むか保存することができませんでした。以下のフォルダと読み書きの権限を確認し、CrossDesk を開き直してください。",
+      "ko": "기기 식별 정보를 불러오거나 저장할 수 없습니다. 아래 폴더와 읽기 및 쓰기 권한을 확인한 후 CrossDesk를 다시 여세요.",
+      "de": "Die Geräteidentität konnte nicht geladen oder gespeichert werden. Prüfen Sie den folgenden Ordner und seine Lese- und Schreibrechte und öffnen Sie CrossDesk erneut.",
+      "fr": "Impossible de charger ou d’enregistrer l’identité de l’appareil. Vérifiez le dossier ci-dessous et les droits de lecture et d’écriture, puis rouvrez CrossDesk.",
+      "es": "No se pudo cargar o guardar la identidad del dispositivo. Comprueba la siguiente carpeta y sus permisos de lectura y escritura, y vuelve a abrir CrossDesk.",
+      "pt-BR": "Não foi possível carregar ou salvar a identidade do dispositivo. Verifique a pasta abaixo e as permissões de leitura e gravação e abra o CrossDesk novamente.",
+      "tr": "Cihaz kimliği yüklenemedi veya kaydedilemedi. Aşağıdaki klasörü ve okuma ve yazma izinlerini kontrol edip CrossDesk’i yeniden açın.",
+      "he": "לא ניתן לטעון או לשמור את זהות המכשיר. יש לבדוק את התיקייה הבאה ואת הרשאות הקריאה והכתיבה שלה, ואז לפתוח מחדש את CrossDesk."
     }
   },
   "desktop": {
@@ -16131,7 +16187,10 @@
     "clipboard_sync": "剪贴板同步",
     "clipboard_sync_hint": "允许双向同步复制的文本和文件，可在控制栏按设备关闭。",
     "clipboard_enable": "为此设备开启剪贴板同步",
-    "clipboard_disable": "关闭剪贴板同步"
+    "clipboard_disable": "关闭剪贴板同步",
+    "wayland_share_ended": "屏幕共享已结束。请重新连接，并在被控端确认共享。",
+    "capture_all_audio_outputs": "采集所有音频输出设备",
+    "capture_all_audio_outputs_hint": "关闭时只采集系统默认播放设备的声音。开启后也会采集其他输出，可能包括混音软件转发的麦克风声音。"
   },
   "slint": [
     "此端口已被占用，",
@@ -16187,7 +16246,7 @@
     "关闭",
     "已连接设备 ",
     " 台",
-    "设备 / ID",
+    "设备 / 地址",
     "桌面墙",
     "请输入有效的 IPv4 或 IPv6 地址",
     "正在连接…",
@@ -16749,7 +16808,7 @@
       "记住密码",
       "许可与版权声明",
       "设备",
-      "设备 / ID",
+      "设备 / 地址",
       "设备 ID",
       "设备不支持",
       "设备名称",
@@ -17047,9 +17106,6 @@
       "游戏模式",
       "退出游戏模式",
       "按 Esc 退出游戏模式",
-<<<<<<< HEAD
-      "无法捕获游戏鼠标"
-=======
       "无法捕获游戏鼠标",
       "Slint 渲染器",
       "重启后生效。环境变量 SLINT_BACKEND 优先。",
@@ -17058,7 +17114,11 @@
       "发送失败，请重新复制。",
       "文本超过 4 MiB 的同步上限。",
       "对端单次最多接收 128 KiB 文本。",
-      "{0} 字节"
+      "{0} 字节",
+      "屏幕共享已结束。请重新连接，并在被控端确认共享。",
+      "采集所有音频输出设备",
+      "关闭时只采集系统默认播放设备的声音。开启后也会采集其他输出，可能包括混音软件转发的麦克风声音。",
+      "无法加载或保存设备身份。请检查以下目录及其读写权限，然后重新打开 CrossDesk。"
     ],
     "android": [
       "实体按键替代",
