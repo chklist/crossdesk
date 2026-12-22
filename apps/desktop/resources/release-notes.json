@@ -1,50 +1,110 @@
 {
   "zh-CN": [
-    "修复了 Windows 控制端使用部分 AMD 显卡时，远程画面可能黑屏的问题。",
-    "在 Mac 上远程控制其他设备时，Fn 键现在可正常用于本机操作。"
+    "局域网直连时，静止画面恢复动态更快。连接中断后，旧会话会及时停止采集。",
+    "修复复制后立即粘贴可能出现旧文本的问题，改进特殊文件名的传输兼容性。",
+    "Windows 重新接入显示器后能更稳定地恢复画面。异常退出后，Windows 和 Linux X11 会尝试恢复原分辨率。",
+    "支持的 Windows 设备可选择采集所有音频输出。默认只采集系统默认输出，开启后可能包含混音软件转发的麦克风声音。",
+    "改进 Wayland 屏幕共享重连，修复分数缩放下屏幕边缘点击偏移的问题。",
+    "减少 Mac 播放远程画面时的掉帧，修复软件渲染黑屏问题，并改进向访达拖放文件时的目标识别。",
+    "改善 Android 设备在视频解码器重建后恢复 H.265 画面的表现。"
   ],
   "en-US": [
-    "Fixed an issue where the remote screen could appear black on Windows clients with certain AMD graphics cards.",
-    "When controlling another device from a Mac, you can now use the Fn key for local actions."
+    "LAN sessions resume motion faster after a still frame and stop capturing promptly when the connection drops.",
+    "Fixed pasting stale text immediately after copying and improved file transfers for unusual filenames.",
+    "Windows recovers more reliably when a display reconnects. After a crash, Windows and Linux X11 try to restore the previous resolution.",
+    "Supported Windows hosts can capture all audio outputs. Only the default output is captured unless you opt in. Enabling this option may include microphone audio routed through a mixer.",
+    "Improved Wayland screen sharing on reconnect and fixed clicks near the screen edges at fractional scaling.",
+    "Reduced dropped frames on Mac, fixed black screens with software rendering and improved drop target detection in Finder.",
+    "Android now resumes H.265 playback more reliably after the video decoder restarts."
   ],
   "zh-Hant": [
-    "修正 Windows 控制端使用部分 AMD 顯示卡時，遠端畫面可能全黑的問題。",
-    "從 Mac 遠端控制其他裝置時，現在可以使用 Fn 鍵執行本機操作。"
+    "區域網路直連時，靜止畫面恢復動態更快。連線中斷後，舊連線會及時停止擷取。",
+    "修正複製後立即貼上可能出現舊文字的問題，改善特殊檔名的傳輸相容性。",
+    "Windows 重新接上顯示器後能更穩定地恢復畫面。異常結束後，Windows 和 Linux X11 會嘗試還原原本的解析度。",
+    "支援的 Windows 裝置可選擇擷取所有音訊輸出。預設只擷取系統預設輸出，啟用後可能包含混音軟體轉送的麥克風聲音。",
+    "改善 Wayland 螢幕分享重新連線的體驗，修正分數縮放時螢幕邊緣的點擊偏移。",
+    "減少 Mac 播放遠端畫面時的掉幀，修正軟體算繪時的黑畫面，並改善拖放檔案至 Finder 時的目標辨識。",
+    "改善 Android 裝置在視訊解碼器重新啟動後恢復播放 H.265 的表現。"
   ],
   "ru-RU": [
-    "Исправлена ошибка, из-за которой на клиентах Windows с некоторыми видеокартами AMD вместо удалённого экрана мог появляться чёрный экран.",
-    "При управлении другим устройством с Mac клавиша Fn теперь доступна для действий на самом Mac."
+    "При прямом подключении по локальной сети движение после статичного кадра возобновляется быстрее. При обрыве связи захват быстро прекращается.",
+    "Исправлена вставка устаревшего текста сразу после копирования. Улучшена передача файлов с нестандартными именами.",
+    "В Windows изображение надёжнее восстанавливается после повторного подключения монитора. После сбоя Windows и Linux с X11 пытаются вернуть исходное разрешение.",
+    "В поддерживаемых версиях Windows можно захватывать звук со всех выходов. По умолчанию используется только основной выход. При включении функции в захват может попасть звук микрофона из микшера.",
+    "Улучшено повторное подключение к демонстрации экрана в Wayland. Исправлено смещение нажатий у краёв экрана при дробном масштабировании.",
+    "На Mac стало меньше пропусков кадров. Исправлен чёрный экран при программной отрисовке, улучшено определение места назначения при перетаскивании файлов в Finder.",
+    "На Android воспроизведение H.265 надёжнее возобновляется после перезапуска видеодекодера."
   ],
   "ja": [
-    "一部の AMD 製グラフィックスカードを搭載した Windows 端末で、接続先の画面が真っ黒になることがある問題を修正しました。",
-    "Mac から別の端末を遠隔操作しているときも、Mac 側の操作に Fn キーを使えるようになりました。"
+    "LAN 直接接続で、静止していた画面が動き始めたときの遅延を短縮しました。接続が切れるとキャプチャを速やかに停止します。",
+    "コピー直後に以前のテキストが貼り付けられる問題を修正し、特殊なファイル名の転送を改善しました。",
+    "Windows でモニターを再接続した際に映像が復帰しやすくなりました。異常終了後は Windows と Linux の X11 で元の解像度への復元を試みます。",
+    "対応する Windows では、すべての音声出力を取り込めます。初期設定では既定の出力のみが対象です。有効にすると、ミキサー経由のマイク音声も含まれる場合があります。",
+    "Wayland で画面共有の再接続を改善し、小数倍率で画面端のクリック位置がずれる問題を修正しました。",
+    "Mac でのコマ落ちを減らし、ソフトウェア描画で画面が黒くなる問題を修正しました。Finder へのドロップ先の判定も改善しました。",
+    "Android で動画デコーダーの再起動後に H.265 の再生が安定して再開するようになりました。"
   ],
   "ko": [
-    "일부 AMD 그래픽 카드를 사용하는 Windows 클라이언트에서 원격 화면이 검게 표시되던 문제를 수정했습니다.",
-    "Mac에서 다른 기기를 원격 제어하는 동안에도 Mac 자체 기능에 Fn 키를 사용할 수 있습니다."
+    "LAN 직접 연결에서 정지 화면이 다시 움직일 때 지연을 줄였습니다. 연결이 끊어지면 캡처를 신속하게 중지합니다.",
+    "복사 직후 이전 텍스트가 붙여넣어지는 문제를 수정하고 특수한 파일 이름의 전송 호환성을 개선했습니다.",
+    "Windows에서 모니터를 다시 연결할 때 화면이 더 안정적으로 복구됩니다. 비정상 종료 후 Windows 및 Linux X11에서 이전 해상도 복원을 시도합니다.",
+    "지원되는 Windows 기기에서는 모든 오디오 출력을 캡처할 수 있습니다. 기본 설정은 시스템 기본 출력만 캡처합니다. 이 옵션을 켜면 믹서를 거친 마이크 소리도 포함될 수 있습니다.",
+    "Wayland 화면 공유 재연결을 개선하고 소수 배율에서 화면 가장자리의 클릭 위치가 어긋나는 문제를 수정했습니다.",
+    "Mac에서 프레임 손실을 줄이고 소프트웨어 렌더링 시 검은 화면이 나타나는 문제를 수정했습니다. Finder에서 파일을 놓을 위치도 더 정확하게 감지합니다.",
+    "Android에서 동영상 디코더가 다시 시작된 후 H.265 재생이 더 안정적으로 재개됩니다."
   ],
   "de": [
-    "Ein Fehler wurde behoben, durch den auf Windows-Geräten mit bestimmten AMD-Grafikkarten der entfernte Bildschirm schwarz bleiben konnte.",
-    "Bei der Fernsteuerung eines anderen Geräts vom Mac aus lässt sich die Fn-Taste jetzt für lokale Aktionen verwenden."
+    "Bei direkten LAN-Verbindungen setzt Bewegung nach einem Standbild schneller wieder ein. Bei Verbindungsabbruch endet die Aufnahme zügig.",
+    "Direkt nach dem Kopieren wird kein veralteter Text mehr eingefügt. Dateien mit ungewöhnlichen Namen lassen sich zuverlässiger übertragen.",
+    "Windows stellt das Bild nach dem erneuten Anschließen eines Monitors zuverlässiger wieder her. Nach einem Absturz versuchen Windows und Linux mit X11, die ursprüngliche Auflösung wiederherzustellen.",
+    "Unterstützte Windows-Geräte können alle Audioausgänge erfassen. Standardmäßig wird nur der Standardausgang erfasst. Die Option kann auch über einen Mixer geleiteten Mikrofonton einschließen.",
+    "Die Bildschirmfreigabe unter Wayland verbindet sich zuverlässiger neu. Bei nicht ganzzahliger Skalierung treffen Klicks am Bildschirmrand das richtige Ziel.",
+    "Auf dem Mac gibt es weniger Bildaussetzer. Schwarze Bilder bei Software-Rendering wurden behoben und Ablageziele im Finder werden besser erkannt.",
+    "Unter Android läuft die H.265-Wiedergabe nach einem Neustart des Videodecoders zuverlässiger weiter."
   ],
   "fr": [
-    "Correction d’un problème qui pouvait rendre l’écran distant noir sur les clients Windows équipés de certaines cartes graphiques AMD.",
-    "Lorsque vous contrôlez un autre appareil depuis un Mac, la touche Fn reste désormais disponible pour les actions locales."
+    "En connexion directe sur le réseau local, l’image s’anime plus vite après une pause. La capture s’arrête rapidement si la connexion est interrompue.",
+    "Correction du collage d’un ancien texte juste après une copie et amélioration du transfert des fichiers aux noms inhabituels.",
+    "Sous Windows, l’image revient plus facilement après le rebranchement d’un écran. Après un arrêt inattendu, Windows et Linux sous X11 tentent de rétablir la résolution initiale.",
+    "Les appareils Windows compatibles peuvent capturer toutes les sorties audio. Seule la sortie par défaut est capturée initialement. Activer cette option peut inclure le son du micro transmis par un mélangeur.",
+    "Amélioration de la reconnexion au partage d’écran sous Wayland et correction du décalage des clics en bord d’écran avec une mise à l’échelle fractionnaire.",
+    "Sur Mac, réduction des pertes d’images, correction de l’écran noir avec le rendu logiciel et meilleure détection de la destination des fichiers déposés dans le Finder.",
+    "Sur Android, la lecture H.265 reprend de façon plus fiable après le redémarrage du décodeur vidéo."
   ],
   "es": [
-    "Se corrigió un problema que podía hacer que la pantalla remota se viera negra en equipos Windows con determinadas tarjetas gráficas AMD.",
-    "Al controlar otro dispositivo desde un Mac, ahora puedes usar la tecla Fn para realizar acciones en el propio Mac."
+    "En conexiones LAN directas, el movimiento se reanuda antes tras una imagen fija. La captura se detiene enseguida si se pierde la conexión.",
+    "Se corrigió el pegado de texto anterior justo después de copiar y se mejoró la transferencia de archivos con nombres poco habituales.",
+    "Windows recupera mejor la imagen al volver a conectar un monitor. Tras un cierre inesperado, Windows y Linux con X11 intentan restaurar la resolución anterior.",
+    "Los equipos Windows compatibles pueden capturar todas las salidas de audio. De forma predeterminada solo se captura la salida principal. Al activar la opción, puede incluirse el audio del micrófono que pase por un mezclador.",
+    "Se mejoró la reconexión al compartir pantalla en Wayland y se corrigió el desfase de los clics en los bordes con escalado fraccionario.",
+    "En Mac se redujo la pérdida de fotogramas, se corrigió la pantalla negra con renderizado por software y se mejoró la detección del destino al soltar archivos en Finder.",
+    "En Android, la reproducción H.265 se reanuda de forma más fiable al reiniciarse el decodificador de vídeo."
   ],
   "pt-BR": [
-    "Corrigimos um problema que podia deixar a tela remota preta em computadores Windows com determinadas placas de vídeo AMD.",
-    "Ao controlar outro dispositivo a partir de um Mac, agora você pode usar a tecla Fn para ações no próprio Mac."
+    "Nas conexões diretas pela rede local, o movimento volta mais rápido após uma imagem estática. A captura para assim que a conexão cai.",
+    "Corrigimos a colagem de texto antigo logo após uma cópia e melhoramos a transferência de arquivos com nomes incomuns.",
+    "O Windows recupera a imagem com mais estabilidade ao reconectar um monitor. Após uma falha, o Windows e o Linux com X11 tentam restaurar a resolução anterior.",
+    "Em dispositivos Windows compatíveis, é possível capturar todas as saídas de áudio. Por padrão, só a saída principal é capturada. Ativar a opção pode incluir o som do microfone encaminhado por um mixer.",
+    "Melhoramos a reconexão do compartilhamento de tela no Wayland e corrigimos o deslocamento dos cliques nas bordas com escala fracionária.",
+    "No Mac, reduzimos a perda de quadros, corrigimos a tela preta na renderização por software e melhoramos a identificação do destino ao soltar arquivos no Finder.",
+    "No Android, a reprodução de H.265 é retomada com mais estabilidade após a reinicialização do decodificador de vídeo."
   ],
   "tr": [
-    "Bazı AMD ekran kartlarını kullanan Windows istemcilerinde uzak ekranın siyah görünmesine yol açabilen bir sorun giderildi.",
-    "Mac üzerinden başka bir cihazı kontrol ederken artık Mac’teki yerel işlemler için Fn tuşunu kullanabilirsiniz."
+    "Doğrudan LAN bağlantılarında sabit görüntüden sonra hareket daha hızlı başlar. Bağlantı kesilince yakalama hızla durur.",
+    "Kopyalamadan hemen sonra eski metnin yapıştırılması sorunu giderildi. Özel adlara sahip dosyaların aktarımı iyileştirildi.",
+    "Windows’ta monitör yeniden bağlandığında görüntü daha güvenilir biçimde geri gelir. Çökme sonrasında Windows ve X11 kullanan Linux önceki çözünürlüğü geri yüklemeyi dener.",
+    "Desteklenen Windows cihazlarında tüm ses çıkışları yakalanabilir. Normalde yalnızca varsayılan çıkış yakalanır. Bu seçeneği açarsanız mikser üzerinden yönlendirilen mikrofon sesi de kayda girebilir.",
+    "Wayland’da ekran paylaşımına yeniden bağlanma iyileştirildi. Kesirli ölçeklemede ekran kenarlarındaki tıklama kayması düzeltildi.",
+    "Mac’te kare kayıpları azaltıldı, yazılımla görüntülemede siyah ekran sorunu giderildi ve Finder’da dosyaların bırakılacağı hedefin algılanması iyileştirildi.",
+    "Android’de video kod çözücüsü yeniden başlatıldığında H.265 oynatma daha güvenilir biçimde sürer."
   ],
   "he": [
-    "תוקנה בעיה שבה המסך המרוחק היה עלול להופיע שחור במחשבי Windows עם כרטיסים גרפיים מסוימים של AMD.",
-    "בעת שליטה במכשיר אחר ממחשב Mac, אפשר כעת להשתמש במקש Fn לפעולות מקומיות ב-Mac."
+    "בחיבור ישיר ברשת המקומית, התנועה מתחדשת מהר יותר אחרי תמונה קפואה. הלכידה נעצרת במהירות כשהחיבור מתנתק.",
+    "תוקנה בעיה שבה הודבק טקסט ישן מיד לאחר העתקה. שופרה העברת קבצים עם שמות חריגים.",
+    "ב־Windows התמונה חוזרת באופן אמין יותר לאחר חיבור מחדש של צג. אחרי קריסה, Windows ו־Linux עם X11 מנסות לשחזר את הרזולוציה הקודמת.",
+    "במחשבי Windows נתמכים אפשר ללכוד את כל יציאות השמע. כברירת מחדל נלכדת רק יציאת ברירת המחדל. הפעלת האפשרות עשויה לכלול גם קול מהמיקרופון שמנותב דרך מערבל שמע.",
+    "שופר החיבור מחדש לשיתוף מסך ב־Wayland ותוקנה סטייה במיקום הלחיצות בקצות המסך בהגדלה בשיעור לא שלם.",
+    "ב־Mac צומצם אובדן הפריימים, תוקן מסך שחור בעיבוד תוכנה ושופר זיהוי יעד הגרירה ב־Finder.",
+    "ב־Android הפעלת וידאו H.265 מתחדשת באופן אמין יותר לאחר הפעלה מחדש של מפענח הווידאו."
   ]
 }
