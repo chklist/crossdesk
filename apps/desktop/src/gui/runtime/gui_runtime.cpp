@@ -88,6 +88,7 @@ GuiRuntime::~GuiRuntime() {
 
 void GuiRuntime::SendRemoteInput(RemoteAction action, float wheel_delta) {
   const bool mouse = action.type == ControlType::mouse;
+  if (mouse && keyboard_.DeferPointerForPaste(action, wheel_delta)) return;
   const bool mouse_move = mouse && action.m.flag == MouseFlag::move;
   if (!mouse && action.type != ControlType::keyboard &&
       action.type != ControlType::keyboard_state)
@@ -315,6 +316,7 @@ int GuiRuntime::CreateLocalHostProxy() {
     return connection && connection->Send(message);
   });
   local_host_->Send({{"op", "hello"},
+      {"clipboard_sync", clipboard_.SyncEnabled()},
       {"privacy_on_connect", config_center_->IsEnablePrivacyScreen()},
       {"privacy_requested", privacy_.Requested() || config_center_->IsEnablePrivacyScreen()}});
   LOG_INFO("GUI waiting for persistent LAN host status");

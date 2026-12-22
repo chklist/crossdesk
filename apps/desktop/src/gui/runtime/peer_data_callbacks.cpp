@@ -91,7 +91,7 @@ bool PeerEventHandler::QueueEarlyData(const char* data, size_t size,
                                       const char* label, size_t label_size) {
   if (!direct_bound_) return false;
   auto session = direct_.lock();
-  if (!session || session->closing) return true;
+  if (!session || session->closing || session->failed) return true;
   std::lock_guard lock(early_data_mutex_);
   if (session->authorized) return false;
   // Keep bounded reliable metadata until the manager commits Connected. Mouse,
@@ -115,7 +115,7 @@ void PeerEventHandler::FlushEarlyData() {
     early_data_bytes_ = 0;
   }
   const auto session = direct_.lock();
-  if (!session || !session->authorized || session->closing) return;
+  if (!session || !session->DataAllowed()) return;
   const auto& label = owner_.control_data_label_;
   for (const auto& data : queued)
     OnReceiveDataBuffer(data.data(), data.size(), session->remote_id.data(),
@@ -487,7 +487,13 @@ void PeerEventHandler::OnReceiveDataBuffer(
 
   if (remote_action.type == ControlType::host_infomation) {
     if (source_id == runtime->control_data_label_ || source_id == kWebControlStream) {
-      handler->ClipboardText().SetSupport(remote_id, remote_action.i.supports_chunked_clipboard_text);
+      // Mobile panels send explicit writes, never a queued desktop copy.
+      // HarmonyOS desktop advertises chunked text, unlike the mobile app.
+      const auto& info = remote_action.i;
+      const bool manual = info.platform == HostPlatform::IOS || info.platform == HostPlatform::Android ||
+          (info.platform == HostPlatform::HarmonyOS && !info.supports_chunked_clipboard_text);
+      handler->ClipboardText().SetSupport(remote_id, info.supports_chunked_clipboard_text,
+                                          info.supports_clipboard_write_ack, manual);
       runtime->transfers_.SetBrowserSupport(handler, remote_id,
           remote_action.i.supports_file_browser);
       runtime->clipboard_.SetFileSupport(remote_id, handler,
@@ -512,6 +518,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
       if (props && source_id == props->control_data_label_) {
         std::lock_guard lock(props->remote_version_mutex_);
         props->remote_host_info_received_ = true;
+        props->wayland_share_ended_ = remote_action.i.wayland_share_ended;
         props->relative_mouse_supported_ = remote_action.i.supports_relative_mouse;
         props->microphone_supported_ = remote_action.i.supports_microphone;
         props->remote_platform_ = remote_action.i.platform;

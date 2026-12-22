@@ -89,6 +89,7 @@ void Session::Status(MiniRtcConnectionStatus status) {
     ready = true;
   else if (status == MiniRtcConnectionStatus::MiniRtcConnectionClosed ||
            status == MiniRtcConnectionStatus::MiniRtcConnectionFailed ||
+           status == MiniRtcConnectionProxyRelayUnavailable ||
            status == MiniRtcConnectionStatus::MiniRtcConnectionDisconnected)
     failed = true;
 }
@@ -724,7 +725,10 @@ void SessionManager::Tick() {
       continue;
     }
     hooks_.attached(s);
-    transport_.Authenticated(s->channel);
+    transport_.Authenticated(s->channel, [weak = std::weak_ptr<Session>(s)] {
+      auto session = weak.lock();
+      return session && session->DataAllowed();
+    });
     if (s->incoming) {
       s->phase = Session::AwaitOffer;
       s->deadline = Clock::now() + std::chrono::seconds(5);
@@ -748,16 +752,24 @@ void SessionManager::Tick() {
       }
     }
   }
+  const auto find_listener = [this](uint64_t id) {
+    return std::find_if(listeners_.begin(), listeners_.end(),
+                        [id](const auto& item) { return item.second.id == id; });
+  };
   for (auto& event : transport_.Poll()) {
+    if (event.kind == Transport::Event::ListenerStopped) {
+      const auto listener = find_listener(event.listener);
+      if (listener != listeners_.end()) {
+        listeners_.erase(listener);
+        interface_check_ = {};
+        if (hooks_.diagnostic) hooks_.diagnostic("resuming listener after stalled manager");
+      }
+      continue;
+    }
     auto it = sessions_.find(event.channel->id);
     if (it == sessions_.end()) {
-      const auto listener = std::find_if(
-          listeners_.begin(), listeners_.end(), [&](const auto& entry) {
-            return entry.second.id == event.channel->listener;
-          });
       if (event.kind != Transport::Event::Open || !event.channel->incoming ||
-          stopping_ || listener == listeners_.end() ||
-          event.channel->listener != listener->second.id) {
+          stopping_ || find_listener(event.channel->listener) == listeners_.end()) {
         transport_.Close(event.channel);
         continue;
       }
@@ -855,6 +867,10 @@ void SessionManager::Tick() {
       }
       s->phase = Session::Connected;
       s->authorized = true;
+      if (!s->DataAllowed()) {
+        Fail(s, FailureReason(*s, "SecureTransportFailed"));
+        continue;
+      }
       hooks_.connected(s);
     }
   }

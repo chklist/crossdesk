@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -255,7 +256,11 @@
 namespace crossdesk {
 namespace {
 
-constexpr size_t kFrameSlotCount = 3;
+// Six pending frames cover 50 ms of 120 Hz presentation. Metal can own two
+// more slots while their command buffers complete.
+constexpr size_t kMaxPendingFrames = 6;
+constexpr size_t kFrameSlotCount = kMaxPendingFrames + 2;
+constexpr auto kCatchUpBudget = std::chrono::milliseconds(50);
 
 class NativeVideoFrameRef {
  public:
@@ -440,6 +445,94 @@ struct SharedFrameState {
   std::string selected_stream;
   uint64_t next_sequence = 1;
   uint64_t content_generation = 1;
+  using Clock = VideoLatencyFrame::Clock;
+  Clock::time_point catch_up_deadline{};
+  Clock::time_point last_backlog{};
+
+  // Prefer the first free slots so steady playback only allocates the surfaces
+  // it needs. Keep the latest valid snapshot if another slot is writable.
+  FrameSlot* WritableSlot() {
+    FrameSlot* available = nullptr;
+    FrameSlot* oldest_pending = nullptr;
+    size_t pending = 0;
+    for (auto& slot : slots) {
+      if (slot.use == SlotUse::pending) {
+        ++pending;
+        if (!oldest_pending || slot.sequence < oldest_pending->sequence) {
+          oldest_pending = &slot;
+        }
+      } else if (slot.use == SlotUse::available &&
+                 (!available || (available->valid &&
+                  available->sequence == next_sequence - 1))) {
+        available = &slot;
+      }
+    }
+    return available && pending < kMaxPendingFrames ? available : oldest_pending;
+  }
+
+  // Called after acquiring a drawable, with mutex held. Preserve order during
+  // short bursts, and skip obsolete frames on a stall or a resolution change.
+  size_t SelectForDrawable(size_t newest, bool allow_catch_up) {
+    const auto& latest = slots[newest];
+    const auto now = Clock::now();
+    size_t oldest = newest;
+    for (size_t i = 0; i < slots.size(); ++i) {
+      const auto& slot = slots[i];
+      if (i == newest || !slot.valid || slot.use != SlotUse::pending ||
+          slot.remote_id != latest.remote_id) continue;
+      if (slot.sequence < slots[oldest].sequence) oldest = i;
+      if (slot.width != latest.width || slot.height != latest.height ||
+          now - slot.timing.received_time > kCatchUpBudget) allow_catch_up = false;
+    }
+    if (oldest == newest) {
+      if (now < catch_up_deadline) catch_up_deadline = {};
+      return newest;
+    }
+
+    // When output is persistently slower than input, a single emptying of the
+    // queue must not restart FIFO playback. Resume after pressure has subsided.
+    if (catch_up_deadline == Clock::time_point{} || now - last_backlog >= kCatchUpBudget)
+      catch_up_deadline = now + kCatchUpBudget;
+    last_backlog = now;
+    if (now < catch_up_deadline) {
+      if (allow_catch_up) return oldest;
+      // A resize or stale batch ends this burst; the next frame starts fresh.
+      catch_up_deadline = {};
+    }
+
+    for (auto& slot : slots) {
+      if (slot.use == SlotUse::pending && slot.remote_id == latest.remote_id &&
+          slot.sequence < latest.sequence) {
+        slot.timing.MarkStage(VideoFrameStage::replaced);
+        slot.use = SlotUse::available;
+        slot.valid = false;
+      }
+    }
+    return newest;
+  }
+
+  // Keep the newest completed frame available for a cached redraw. Return old
+  // VideoToolbox surfaces to the decoder and trim CPU buffers borrowed for a burst.
+  void CompleteFrame(size_t index, uint64_t sequence) {
+    std::lock_guard lock(mutex);
+    auto& completed = slots[index];
+    if (completed.sequence != sequence || completed.use != SlotUse::in_flight) return;
+    completed.use = SlotUse::available;
+    if (!completed.valid) {
+      completed.ReleaseResources();
+      return;
+    }
+    // Two in-flight GPU frames and one incoming frame cover steady playback.
+    constexpr size_t reusable_cpu_slots = 3;
+    for (size_t i = 0; i < slots.size(); ++i) {
+      auto& slot = slots[i];
+      if (slot.use == SlotUse::available && slot.remote_id == completed.remote_id &&
+          slot.sequence < sequence &&
+          (slot.native_frame || (i >= reusable_cpu_slots && slot.y_buffer != nil))) {
+        slot.ReleaseResources();
+      }
+    }
+  }
 };
 
 bool AllocateSlot(id<MTLDevice> device, FrameSlot& slot, int width,
@@ -476,7 +569,8 @@ bool AllocateSlot(id<MTLDevice> device, FrameSlot& slot, int width,
                                                          width:width
                                                         height:height
                                                      mipmapped:NO];
-  y_descriptor.storageMode = MTLStorageModeShared;
+  // A linear texture must match its backing buffer's storage and CPU cache mode.
+  y_descriptor.resourceOptions = options;
   y_descriptor.usage = MTLTextureUsageShaderRead;
   slot.y_texture = [slot.y_buffer newTextureWithDescriptor:y_descriptor
                                                    offset:0
@@ -487,7 +581,7 @@ bool AllocateSlot(id<MTLDevice> device, FrameSlot& slot, int width,
                                                          width:width / 2
                                                         height:height / 2
                                                      mipmapped:NO];
-  uv_descriptor.storageMode = MTLStorageModeShared;
+  uv_descriptor.resourceOptions = options;
   uv_descriptor.usage = MTLTextureUsageShaderRead;
   slot.uv_texture = [slot.uv_buffer newTextureWithDescriptor:uv_descriptor
                                                      offset:0
@@ -585,6 +679,17 @@ struct MacMetalVideoRenderer::Impl {
 
   Impl() {
     @autoreleasepool {
+      const char* requested = std::getenv("CROSSDESK_MACOS_VIDEO_RENDERER");
+      const std::string_view mode = requested ? requested : "auto";
+      if (mode == "software") {
+        LOG_INFO("macOS Metal video disabled by CROSSDESK_MACOS_VIDEO_RENDERER, "
+                 "using Slint pixel buffers");
+        return;
+      }
+      if (!mode.empty() && mode != "auto" && mode != "cpu-upload") {
+        LOG_WARN("Unknown CROSSDESK_MACOS_VIDEO_RENDERER '{}', using auto", mode);
+      }
+
       device = MTLCreateSystemDefaultDevice();
       if (device == nil) {
         LOG_ERROR("Metal video renderer unavailable: no Metal device");
@@ -595,11 +700,16 @@ struct MacMetalVideoRenderer::Impl {
         LOG_ERROR("Metal video renderer unavailable: command queue creation failed");
         return;
       }
-      const CVReturn cache_status = CVMetalTextureCacheCreate(
-          kCFAllocatorDefault, nullptr, device, nullptr, &texture_cache);
-      if (cache_status != kCVReturnSuccess || !texture_cache) {
-        LOG_WARN("Metal video renderer could not create CV texture cache: {}",
-                 cache_status);
+      if (mode == "cpu-upload") {
+        LOG_INFO("macOS native CVPixelBuffer textures disabled by "
+                 "CROSSDESK_MACOS_VIDEO_RENDERER, using CPU NV12 upload to Metal");
+      } else {
+        const CVReturn cache_status = CVMetalTextureCacheCreate(
+            kCFAllocatorDefault, nullptr, device, nullptr, &texture_cache);
+        if (cache_status != kCVReturnSuccess || !texture_cache) {
+          LOG_WARN("Metal CV texture cache unavailable ({}), using CPU NV12 upload",
+                   cache_status);
+        }
       }
 
       NSError* library_error = nil;
@@ -619,8 +729,11 @@ struct MacMetalVideoRenderer::Impl {
           [library newFunctionWithName:@"nv12_fragment"];
       MTLRenderPipelineDescriptor* descriptor =
           [[MTLRenderPipelineDescriptor alloc] init];
+      descriptor.label = @"CrossDesk NV12";
       descriptor.vertexFunction = vertex;
       descriptor.fragmentFunction = fragment;
+      // Render directly into the single-sample CAMetalLayer drawable.
+      descriptor.rasterSampleCount = NSUInteger{1};
       descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
 
       NSError* pipeline_error = nil;
@@ -648,20 +761,10 @@ struct MacMetalVideoRenderer::Impl {
     return device != nil && command_queue != nil && pipeline != nil;
   }
 
-  // WindowServer can hold both drawables during a fullscreen Space change.
-  // Keep the window thread free to animate and leave the latest frame queued.
-  id<CAMetalDrawable> TakeTransitionDrawable(double& wait_ms) {
-    if (drawable_request) {
-      if (!drawable_request->complete) return nil;
-      auto ready = std::move(drawable_request);
-      id<CAMetalDrawable> drawable = ready->drawable;
-      const CGSize size = metal_layer.drawableSize;
-      if (drawable && drawable.texture.width == size.width &&
-          drawable.texture.height == size.height) {
-        wait_ms = ready->wait_ms;
-        return drawable;
-      }
-    }
+  // Wait off the AppKit thread during Space transitions and while draining a
+  // burst at the screen's refresh cadence. Only one request can be outstanding.
+  void RequestDrawable() {
+    if (drawable_request) return;
     drawable_request = std::make_shared<DrawableRequest>();
     std::weak_ptr<DrawableRequest> weak_request = drawable_request;
     CAMetalLayer* layer = metal_layer;
@@ -685,6 +788,21 @@ struct MacMetalVideoRenderer::Impl {
         });
       }
     });
+  }
+
+  id<CAMetalDrawable> TakeRequestedDrawable(double& wait_ms) {
+    if (drawable_request) {
+      if (!drawable_request->complete) return nil;
+      auto ready = std::move(drawable_request);
+      id<CAMetalDrawable> drawable = ready->drawable;
+      const CGSize size = metal_layer.drawableSize;
+      if (drawable && drawable.texture.width == size.width &&
+          drawable.texture.height == size.height) {
+        wait_ms = ready->wait_ms;
+        return drawable;
+      }
+    }
+    RequestDrawable();
     return nil;
   }
 
@@ -867,19 +985,21 @@ MacMetalVideoRenderer::SubmitResult MacMetalVideoRenderer::SubmitNativeFrame(
   const int width = static_cast<int>(native->width);
   const int height = static_cast<int>(native->height);
   const auto submit_cpu_fallback = [&]() {
-    if (!impl_->native_fallback_logged.exchange(true,
-                                                std::memory_order_acq_rel)) {
+    if (impl_->texture_cache && !impl_->native_fallback_logged.exchange(true)) {
       LOG_WARN("macOS native CVPixelBuffer upload unavailable; using CPU NV12 "
                "fallback");
     }
     const size_t y_size = static_cast<size_t>(width) * height;
-    std::vector<unsigned char> packed_nv12(y_size + y_size / 2);
+    thread_local std::vector<unsigned char> packed_nv12;
+    packed_nv12.resize(y_size + y_size / 2);
     if (native->copy_to_nv12(native->owner, packed_nv12.data(),
                              packed_nv12.size()) != 0) {
       return SubmitResult::failed;
     }
     return SubmitNv12(remote_id, packed_nv12.data(), packed_nv12.size(), width, height, timing);
   };
+
+  if (!impl_->texture_cache) return submit_cpu_fallback();
 
   CVPixelBufferRef pixel_buffer =
       static_cast<CVPixelBufferRef>(native->payload.cv_pixel_buffer);
@@ -894,7 +1014,7 @@ MacMetalVideoRenderer::SubmitResult MacMetalVideoRenderer::SubmitNativeFrame(
   }
 
   NativeVideoFrameRef retained(native);
-  if (!retained || !impl_->texture_cache) {
+  if (!retained) {
     return submit_cpu_fallback();
   }
 
@@ -933,31 +1053,7 @@ MacMetalVideoRenderer::SubmitResult MacMetalVideoRenderer::SubmitNativeFrame(
     return SubmitResult::not_selected;
   }
 
-  // Latest-frame-only queue: replace an unconsumed decoded frame to bound
-  // latency, while never recycling a frame still referenced by the GPU.
-  FrameSlot* target = nullptr;
-  for (auto& slot : frames.slots) {
-    if (slot.use == SlotUse::pending) {
-      target = &slot;
-      break;
-    }
-  }
-  if (!target) {
-    uint64_t oldest_sequence = std::numeric_limits<uint64_t>::max();
-    for (auto& slot : frames.slots) {
-      if (slot.use != SlotUse::available) {
-        continue;
-      }
-      if (!slot.valid) {
-        target = &slot;
-        break;
-      }
-      if (slot.sequence < oldest_sequence) {
-        oldest_sequence = slot.sequence;
-        target = &slot;
-      }
-    }
-  }
+  FrameSlot* target = frames.WritableSlot();
   if (!target) {
     CFRelease(y_cv_texture);
     CFRelease(uv_cv_texture);
@@ -1020,39 +1116,13 @@ MacMetalVideoRenderer::SubmitResult MacMetalVideoRenderer::SubmitNv12Internal(
     return SubmitResult::failed;
   }
 
-  FrameSlot* target = nullptr;
-  if (replace_pending) {
-    for (auto& slot : frames.slots) {
-      if (slot.use == SlotUse::pending) {
-        target = &slot;
-        break;
-      }
-    }
-  } else {
+  if (!replace_pending) {
     for (const auto& slot : frames.slots) {
-      if (slot.valid && slot.remote_id == remote_id &&
-          (slot.use == SlotUse::pending ||
-           slot.use == SlotUse::in_flight)) {
+      if (slot.valid && slot.remote_id == remote_id && slot.use != SlotUse::available)
         return SubmitResult::dropped;
-      }
     }
   }
-  if (target == nullptr) {
-    uint64_t oldest_sequence = std::numeric_limits<uint64_t>::max();
-    for (auto& slot : frames.slots) {
-      if (slot.use != SlotUse::available) {
-        continue;
-      }
-      if (!slot.valid) {
-        target = &slot;
-        break;
-      }
-      if (slot.sequence < oldest_sequence) {
-        oldest_sequence = slot.sequence;
-        target = &slot;
-      }
-    }
-  }
+  FrameSlot* target = frames.WritableSlot();
   if (target == nullptr) {
     timing.MarkStage(VideoFrameStage::busy);
     return SubmitResult::dropped;
@@ -1060,6 +1130,9 @@ MacMetalVideoRenderer::SubmitResult MacMetalVideoRenderer::SubmitNv12Internal(
   const VideoLatencyFrame replaced_timing =
       target->use == SlotUse::pending ? target->timing : VideoLatencyFrame{};
   if (!AllocateSlot(impl_->device, *target, width, height)) {
+    // A resize can release the previous textures before allocation fails.
+    target->use = SlotUse::available;
+    replaced_timing.MarkStage(VideoFrameStage::replaced);
     return SubmitResult::failed;
   }
   replaced_timing.MarkStage(VideoFrameStage::replaced);
@@ -1104,6 +1177,18 @@ bool MacMetalVideoRenderer::Attach(void* opaque_slint_view,
     if (requested_view.superview == nil || window == nil) {
       return false;
     }
+
+    // The window puts Slint above the video. A software surface (including
+    // Skia's fallback after wgpu initialization fails) covers it with opaque
+    // pixels. An unconfigured Metal layer left by wgpu is not sufficient.
+    bool has_metal_overlay = false;
+    for (CALayer* layer in requested_view.layer.sublayers) {
+      if ([layer isKindOfClass:CAMetalLayer.class] && ((CAMetalLayer*)layer).device) {
+        has_metal_overlay = true;
+        break;
+      }
+    }
+    if (!has_metal_overlay) return false;
 
     impl_->DetachViews();
     impl_->drawable_ready = std::move(drawable_ready);
@@ -1251,8 +1336,7 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
         matching_frame_in_flight |= slot.valid &&
             slot.use == SlotUse::in_flight && slot.remote_id == remote_id;
         if (slot.valid && slot.use == SlotUse::pending &&
-            slot.remote_id == remote_id &&
-            (slot_index == kFrameSlotCount || slot.sequence > sequence)) {
+            slot.remote_id == remote_id && slot.sequence > sequence) {
           slot_index = index;
           sequence = slot.sequence;
         }
@@ -1275,6 +1359,8 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
         return {RenderResult::idle};
       }
       content_generation = impl_->frames->content_generation;
+      if (impl_->rendered_content_generation != content_generation)
+        impl_->frames->catch_up_deadline = {};
       redraw_cached_frame = allow_cached_frame && (stream_changed ||
           impl_->native_surface_needs_redraw->load(std::memory_order_acquire) ||
           impl_->rendered_content_generation != content_generation);
@@ -1302,7 +1388,7 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
     id<CAMetalDrawable> drawable = nil;
     if (impl_->drawable_request ||
         IsStreamWindowFullscreenTransitioning((__bridge void*)impl_->slint_view)) {
-      drawable = impl_->TakeTransitionDrawable(drawable_wait_ms);
+      drawable = impl_->TakeRequestedDrawable(drawable_wait_ms);
       if (!drawable) return {RenderResult::idle};
     } else {
       const auto start = VideoLatencyFrame::Clock::now();
@@ -1316,6 +1402,7 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
     id<MTLTexture> uv_texture = nil;
     Nv12Color color;
     VideoLatencyFrame timing;
+    bool more_pending = false;
     {
       std::lock_guard lock(impl_->frames->mutex);
       // Discard/reselect can invalidate a stream even if its name is reused.
@@ -1328,11 +1415,16 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
       }
       select_latest();
       if (slot_index != kFrameSlotCount) {
-        auto& slot = impl_->frames->slots[slot_index];
-        if (slot.width != source_width || slot.height != source_height) {
+        const auto& latest = impl_->frames->slots[slot_index];
+        if (latest.width != source_width || latest.height != source_height) {
           impl_->native_surface_needs_redraw->store(true, std::memory_order_release);
           return {RenderResult::idle};
         }
+        const size_t newest = slot_index;
+        slot_index = impl_->frames->SelectForDrawable(newest, allow_cached_frame);
+        more_pending = slot_index != newest;
+        auto& slot = impl_->frames->slots[slot_index];
+        sequence = slot.sequence;
         slot.use = SlotUse::in_flight;
         y_texture = slot.y_texture;
         uv_texture = slot.uv_texture;
@@ -1403,13 +1495,7 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
         (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
     std::shared_ptr<SharedFrameState> completion_frames = impl_->frames;
     [command_buffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-      {
-        std::lock_guard lock(completion_frames->mutex);
-        auto& slot = completion_frames->slots[slot_index];
-        if (slot.sequence == sequence && slot.use == SlotUse::in_flight) {
-          slot.use = SlotUse::available;
-        }
-      }
+      completion_frames->CompleteFrame(slot_index, sequence);
       // Some macOS/display environments return zero for every presentedTime,
       // even while the video is visible. Keep a labelled GPU-end estimate so
       // that missing presentation feedback does not leave latency blank. A
@@ -1447,8 +1533,10 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
     [command_buffer commit];
     impl_->rendered_stream.assign(remote_id);
     impl_->rendered_content_generation = content_generation;
-    impl_->native_surface_needs_redraw->store(false,
-                                              std::memory_order_release);
+    impl_->native_surface_needs_redraw->store(more_pending, std::memory_order_release);
+    // Finish even the last burst before idle, without blocking input while
+    // the compositor holds both drawables.
+    if (more_pending && impl_->drawable_ready) impl_->RequestDrawable();
     return {RenderResult::rendered, source_width, source_height, sequence};
   }
 }

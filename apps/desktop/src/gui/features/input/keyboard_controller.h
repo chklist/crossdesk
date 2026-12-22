@@ -1,14 +1,19 @@
 #ifndef CROSSDESK_GUI_KEYBOARD_CONTROLLER_H_
 #define CROSSDESK_GUI_KEYBOARD_CONTROLLER_H_
 
+#include <chrono>
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
 #include <remote_action.h>
 
+#include "features/clipboard/clipboard_text_channels.h"
 #include "keyboard_state.h"
 #include "input_outcome.h"
 #include "pending_key_releases.h"
@@ -31,6 +36,8 @@ public:
   void SendWindowKey(int key_code, bool is_down, bool shift);
   void SyncPointerShift(bool shift);
   void ReleaseInferredWindowShift();
+  void FlushPendingPaste();
+  bool DeferPointerForPaste(const RemoteAction& action, float wheel_delta);
   void ForceReleasePressedKeys();
   void RecoverCapturedState(const PressedKeys& pressed);
   void SendHeartbeat(bool force);
@@ -53,6 +60,22 @@ private:
   };
 
   WindowShiftState::Held HeldShift();
+  bool IsPasteShortcut(int key_code);
+  void ForwardKey(KeyboardInput input);
+  struct DeferredPointer {
+    Mouse mouse;
+    float wheel_delta;
+  };
+  using DeferredInput = std::variant<KeyboardInput, DeferredPointer>;
+  void ReplayPointer(const DeferredPointer& pointer);
+  void QueueAfterPaste(DeferredInput event);
+  // UI thread only. Heartbeats track forwarded keys, never pending input.
+  std::deque<DeferredInput> paste_queue_;
+  std::shared_ptr<ClipboardTextChannels::Receipt> paste_receipt_;
+  std::chrono::steady_clock::time_point paste_started_;
+  uint64_t paste_generation_ = 0;
+  uint64_t paste_sequence_ = 0;
+  int suppressed_paste_key_ = 0;
   void TrackPressedKey(int key_code, bool is_down, uint32_t scan_code,
                        bool extended);
   bool InjectRemoteKey(int key_code, bool is_down, uint32_t scan_code,

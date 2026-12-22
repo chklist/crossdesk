@@ -159,6 +159,10 @@ struct ConnectionState {
 
   std::shared_mutex connection_status_mutex_;
   std::unordered_map<std::string, MiniRtcConnectionStatus> connection_status_;
+  // Guarded by connection_status_mutex_. Only an admission after the portal
+  // closed may request a fresh Wayland sharing session.
+  uint64_t next_controller_connection_epoch_ = 0;
+  std::unordered_map<std::string, uint64_t> controller_connection_epochs_;
   std::unordered_map<std::string, std::string> connection_host_names_;
   struct IncomingHistory {
     std::shared_ptr<Thumbnail> store;

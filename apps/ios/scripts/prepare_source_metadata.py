@@ -10,8 +10,10 @@ import sys
 from urllib.parse import quote
 
 REPO = Path(__file__).resolve().parents[3]
-REPOSITORY_URL = "https://github.com/kunkundi/crossdesk"
-MINIRTC_URL = "https://github.com/kunkundi/minirtc"
+REPOSITORY_URL = "https://github.com/chklist/crossdesk"
+MINIRTC_URL = "https://github.com/chklist/minirtc"
+# The reviewed catalog records the upstream origin of the bundled components.
+UPSTREAM_MINIRTC_URL = "https://github.com/kunkundi/minirtc"
 
 
 def git(*args, root=REPO):
@@ -25,7 +27,7 @@ def component_sources(lock, mini_revision):
     for component in lock["components"]:
         source = component["source"]
         entry = {}
-        if source["kind"] == "repository" and source["url"] == MINIRTC_URL:
+        if source["kind"] == "repository" and source["url"] in (UPSTREAM_MINIRTC_URL, MINIRTC_URL):
             entry.update(version=mini_revision, sourceURL=mini_url)
         recipe = component.get("recipe_path", "")
         if recipe.startswith("deps/submodules/minirtc/"):

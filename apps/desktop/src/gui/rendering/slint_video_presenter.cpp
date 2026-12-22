@@ -317,8 +317,8 @@ bool SlintVideoPresenter::EnsureAttached() {
   }
 
   if (void* view = (*impl_->stream)->window().appkit_view()) {
-    (*impl_->stream)->set_native_video_enabled(true);
     if (metal_renderer->Attach(view, impl_->dirty_callback)) {
+      (*impl_->stream)->set_native_video_enabled(true);
       impl_->attachment_attempts = 0;
       impl_->displayed_frame_sequence = 0;
       impl_->seeded_frame_sequence = 0;
@@ -327,12 +327,11 @@ bool SlintVideoPresenter::EnsureAttached() {
       }
       return true;
     }
-    (*impl_->stream)->set_native_video_enabled(false);
   }
 
   if (--impl_->attachment_attempts == 0) {
     (*impl_->stream)->set_native_video_enabled(false);
-    LOG_WARN("Unable to attach the Metal video surface; using CPU rendering");
+    LOG_WARN("No compatible Metal overlay available, using software video rendering");
   }
 #endif
   return false;

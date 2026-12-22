@@ -95,7 +95,7 @@ void PeerEventHandler::RecordIncomingConnection(const std::string& remote_id, in
 bool PeerEventHandler::DataAllowed() const {
   if (!direct_bound_) return owner_.managed_host_frontend_;
   auto session = direct_.lock();
-  return session && session->authorized && !session->closing;
+  return session && session->DataAllowed();
 }
 
 PeerEventHandler::PeerEventHandler(GuiRuntime& owner, std::shared_ptr<Thumbnail> incoming_history)
@@ -218,6 +218,7 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
         {
           std::lock_guard lock(props->remote_version_mutex_);
           props->remote_host_info_received_ = false;
+          props->wayland_share_ended_ = false;
           props->relative_mouse_supported_ = false;
           props->remote_app_version_.clear();
           props->remote_platform_ = HostPlatform::Unknown;
@@ -334,6 +335,7 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
       if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
         const auto previous = runtime->connection_status_.find(remote_id);
         if (previous == runtime->connection_status_.end() || previous->second != status) {
+          runtime->controller_connection_epochs_[remote_id] = ++runtime->next_controller_connection_epoch_;
           runtime->preview_subscriptions_.Remove(remote_id);
           handler->RecordIncomingConnection(remote_id, connected_at);
         }
@@ -354,7 +356,7 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
           [](const auto& entry) { return entry.second == MiniRtcConnectionStatus::MiniRtcConnectionConnected; }),
           std::memory_order_relaxed);
 #endif
-      runtime->devices_.OnControllerConnectionsChanged();
+      runtime->devices_.OnControllerConnectionsChanged(remote_id, handler->direct_);
     }
 
     if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
@@ -433,6 +435,7 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   action.i.supports_video_codec_status = true;
   action.i.supports_text_input = devices_.SupportsTextInput();
   action.i.supports_native_touch = devices_.SupportsNativeTouch();
+  action.i.wayland_share_ended = !advertise_trust && devices_.WaylandShareEnded();
   action.i.supports_relative_mouse = HostSupportsRelativeMouse();
   action.i.supports_deskhub_preview = true;
   action.i.supports_deskhub_resolution = true;
@@ -440,6 +443,11 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   action.i.supports_deskhub_bandwidth = true;
   action.i.supports_file_browser = UserSessionFeaturesAvailable();
   action.i.supports_chunked_clipboard_text = UserSessionFeaturesAvailable();
+  action.i.supports_clipboard_write_ack = clipboard_.SyncEnabled();
+#ifdef _WIN32
+  if (unattended_host_)
+    action.i.supports_clipboard_write_ack = local_gui_ready_ && frontend_clipboard_sync_;
+#endif
 #ifndef __OHOS__
   action.i.supports_file_clipboard = UserSessionFeaturesAvailable();
   action.i.file_clipboard_version = action.i.supports_file_clipboard ? 2 : 0;

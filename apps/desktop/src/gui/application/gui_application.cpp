@@ -69,6 +69,7 @@
 #include <windows.h>
 
 #include "platform/windows/gui/folder_dialog.h"
+#include "platform/windows/speaker_capturer/process_audio_loopback.h"
 #include "platform/windows/gui/slint_backend.h"
 #include "platform/windows/gui/session_end_observer.h"
 #include "platform/windows/gui/tray/win_tray.h"
@@ -80,6 +81,7 @@
 #include "platform/windows/service/interactive_desktop.h"
 #include "platform/windows/service/unattended_config.h"
 #elif defined(__APPLE__)
+#include "platform/macos/runtime_daemon.h"
 #include "platform/macos/gui/tray/mac_tray.h"
 #include "platform/macos/gui/video_frame_scheduler.h"
 #include "platform/window_drag.h"
@@ -1294,17 +1296,19 @@ int GuiApplication::Run(bool login_launch) {
 
   LOG_INFO("CrossDesk version: {} (Slint UI)", CROSSDESK_VERSION);
 
-#if defined(__linux__) && !defined(__OHOS__)
-  try {
-    if (!InitializeSettings()) return -1;
-  } catch (const std::system_error&) {
-    // Credential I/O errors are logged by SettingsManager. Exit cleanly rather
-    // than initializing a new identity or crashing with an uncaught exception.
+  if (!InitializeSettings()) {
+#ifdef __APPLE__
+    // Retrying the same inaccessible identity directory would loop on login.
+    platform::MacRuntimeDaemon::Instance().Shutdown(false);
+    if (!login_launch) {
+      const auto message = localization::Literal(
+          "无法加载或保存设备身份。请检查以下目录及其读写权限，然后重新打开 CrossDesk。",
+          static_cast<int>(config_center_->GetLanguage())) + "\n\n" + cache_path_;
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "CrossDesk", message.c_str(), nullptr);
+    }
+#endif
     return -1;
   }
-#else
-  if (!InitializeSettings()) return -1;
-#endif
 #ifdef _WIN32
   // Older credential caches and trust stores are available after settings initialization.
   MigrateServiceAutostart(true);
@@ -1376,8 +1380,15 @@ int GuiApplication::Run(bool login_launch) {
 void GuiApplication::InitializeLogger() { InitLogger(exec_log_path_); }
 
 bool GuiApplication::InitializeSettings() {
-  settings_.Load();
-  if (!settings_.UpgradeHistory()) return false;
+  try {
+    if (settings_.Load() != 0) return false;
+  } catch (const std::exception& error) {
+    LOG_ERROR("Could not initialize local settings in '{}': {}", cache_path_, error.what());
+    return false;
+  }
+  if (!settings_.UpgradeHistory()) {
+    LOG_WARN("History migration incomplete, will retry on next startup");
+  }
   settings_.InitializeHistory();
   settings_.ApplyPreviewPreference();
   ReloadRecentConnections();
@@ -1787,6 +1798,10 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   main->set_pause_video_when_minimized(config_center_->IsPauseVideoWhenMinimized());
   main->set_mute_local_audio_available(SpeakerCapturer::SupportsMutedOutput());
   main->set_mute_local_audio(config_center_->IsMuteLocalAudio());
+#ifdef _WIN32
+  main->set_capture_all_audio_outputs_available(ProcessAudioLoopback::IsSupported());
+  main->set_capture_all_audio_outputs(config_center_->IsCaptureAllAudioOutputsEnabled());
+#endif
   main->set_privacy_on_connect_enabled(
       config_center_->IsEnablePrivacyScreen());
   main->set_privacy_local_unlock_allowed(config_center_->IsPrivacyLocalUnlockAllowed());
@@ -2387,6 +2402,15 @@ bool GuiApplication::SaveClipboardSyncSetting(bool enabled) {
   if (config_center_->IsClipboardSyncEnabled() == enabled) return true;
   if (config_center_->SetClipboardSyncEnabled(enabled) != 0) return false;
   clipboard_.SetSyncEnabled(enabled);
+#ifdef _WIN32
+  if (managed_host_frontend_)
+    SendLocalHostCommand({{"op", "clipboard_sync"}, {"enabled", enabled}});
+#endif
+  for (const auto& id : ConnectedControllers()) {
+    const auto events = ControllerEvents(id);
+    if (events && (!managed_host_frontend_ || events->IsDirect()) && IsAuthorizedController(id))
+      AnnounceHostCapabilities(id);
+  }
   for (const auto& window : {ui_->main, ui_->wall})
     window->set_clipboard_sync_enabled(enabled);
   for (auto& [_, view] : ui_->streams) {
@@ -3247,6 +3271,7 @@ void GuiApplication::Tick() {
     if (auto* view = FindStreamView(controlled_remote_id_))
       view->window->invoke_toggle_fullscreen();
   }
+  keyboard_.FlushPendingPaste();
   devices_.UpdateInteractions(WindowFullscreenKeyDown());
   if (devices_.TakeLocalMuteFailure())
     ui_->main->set_offline_warning(UiText(localization::mute_local_audio_failed[localization_language_index_]));
@@ -4112,10 +4137,12 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
   }
   view.was_visible = visible;
   const MiniRtcConnectionStatus status = props->connection_status_.load();
+  bool wayland_share_ended = false;
   HostPlatform remote_platform = HostPlatform::Unknown;
   if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
     std::lock_guard lock(props->remote_version_mutex_);
     remote_platform = props->remote_platform_;
+    wayland_share_ended = props->wayland_share_ended_;
   }
 #ifndef __OHOS__
   const bool game_mouse_available = visible && props->relative_mouse_supported_ &&
@@ -4139,9 +4166,11 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
               GetRemoteUnlockState(*props) == RemoteUnlockState::service_unavailable
           ? localization::remote_service_unavailable_message[localization_language_index_]
           : std::string{}));
+  stream->set_video_warning(UiText(wayland_share_ended
+      ? localization::wayland_share_ended[localization_language_index_] : std::string{}));
   const bool waiting_for_frame =
       status == MiniRtcConnectionStatus::MiniRtcConnectionConnected &&
-      !stream->get_has_frame();
+      !wayland_share_ended && !stream->get_has_frame();
   // Once the peer is connected, the frame-waiting hint replaces the
   // connection status. Keeping these states mutually exclusive also avoids a
   // transient overlap when both properties are synchronized in one tick.
@@ -5300,6 +5329,19 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
         localization::Literal("保存失败，请重试", localization_language_index_)));
     return false;
   }
+#ifdef _WIN32
+  const bool all_outputs = main->get_capture_all_audio_outputs();
+  if (main->get_capture_all_audio_outputs_available() &&
+      all_outputs != config_center_->IsCaptureAllAudioOutputsEnabled()) {
+    if (config_center_->SetCaptureAllAudioOutputs(all_outputs) != 0) {
+      main->set_settings_save_error(UiText(
+          localization::Literal("保存失败，请重试", localization_language_index_)));
+      return false;
+    }
+    // A second open settings window must not restore the previous capture scope.
+    ui_->Window(!gallery_window)->set_capture_all_audio_outputs(all_outputs);
+  }
+#endif
   if (config_center_->SetPrivacyScreen(main->get_privacy_on_connect_enabled()) !=
       0) {
     main->set_privacy_on_connect_enabled(
@@ -6504,6 +6546,7 @@ void GuiApplication::GalleryAction(const std::string& action,
     props->enable_mouse_control_ = true;
     props->clipboard_focused_ = true;
     clipboard_.SetInputCaptured(true);
+    clipboard_.HandleLocalUpdate();
     // The gallery window FocusScope owns keyboard input. Native capture stays
     // off so local toolbar/menu events never leak into this remote session.
     start_keyboard_capturer_ = false;

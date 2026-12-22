@@ -111,6 +111,15 @@ void KeyboardController::TrackPressedKey(int key_code, bool is_down,
 }
 
 void KeyboardController::ForceReleasePressedKeys() {
+  auto cancelled = std::exchange(paste_queue_, {});
+  paste_receipt_.reset();
+  suppressed_paste_key_ = 0;
+  for (const auto& event : cancelled) {
+    const auto* pointer = std::get_if<DeferredPointer>(&event);
+    if (pointer && (pointer->mouse.flag == MouseFlag::left_up ||
+                    pointer->mouse.flag == MouseFlag::right_up ||
+                    pointer->mouse.flag == MouseFlag::middle_up)) ReplayPointer(*pointer);
+  }
   window_shift_ = {};  // The inferred key, if any, is in pressed_keys_ too.
   PressedKeys pressed_keys;
   {
@@ -191,6 +200,142 @@ void KeyboardController::ReleaseInferredWindowShift() {
 
 int KeyboardController::SendKeyCommand(int key_code, bool is_down,
                                        uint32_t scan_code, bool extended) {
+  KeyboardInput input{key_code, is_down, scan_code, extended};
+  if (!paste_queue_.empty()) {
+    QueueAfterPaste(input);
+    return 0;
+  }
+  if (suppressed_paste_key_ && key_code == suppressed_paste_key_) {
+    if (!is_down) suppressed_paste_key_ = 0;
+    return 0;
+  }
+  if (is_down && IsPasteShortcut(key_code)) {
+    const auto sample = owner_.clipboard_.PreparePaste();
+    if (sample.send_failed) {
+      suppressed_paste_key_ = key_code;
+      return 0;
+    }
+    if (sample.reading ||
+        (sample.receipt && sample.receipt->state != ClipboardTextChannels::WriteState::Applied)) {
+      paste_receipt_ = sample.receipt;
+      paste_generation_ = sample.generation;
+      paste_sequence_ = sample.copy_sequence;
+      paste_started_ = std::chrono::steady_clock::now();
+      paste_queue_.push_back(input);
+      FlushPendingPaste();
+      return 0;
+    }
+  }
+  ForwardKey(input);
+  return 0;
+}
+
+bool KeyboardController::IsPasteShortcut(int key_code) {
+  if (key_code != 'V' && key_code != 0x2d) return false;
+  const auto session = owner_.FindRemoteSession(owner_.controlled_remote_id_);
+  if (!session || !session->CanSyncClipboard()) return false;
+  bool mac, swapped;
+  {
+    std::lock_guard lock(session->remote_version_mutex_);
+    mac = session->remote_platform_ == HostPlatform::MacOS;
+    swapped = session->modifier_swap_.SwapsCurrentChord();
+  }
+  std::lock_guard lock(pressed_keys_mutex_);
+  const auto held = [this](int code) { return pressed_keys_.count(code) != 0; };
+  if (key_code == 0x2d)  // Shift+Insert on Windows and Linux
+    return !mac && (held(0x10) || held(0xa0) || held(0xa1));
+  const bool meta = held(0x5b) || held(0x5c);
+  const bool ctrl = held(0x11) || held(0xa2) || held(0xa3);
+  // Use the mapping locked in when the modifier went down. Win+V on
+  // Windows opens clipboard history and must remain a normal shortcut.
+  return mac != swapped ? meta && !ctrl : ctrl && !meta;
+}
+
+bool KeyboardController::DeferPointerForPaste(const RemoteAction& action, float wheel_delta) {
+  if (paste_queue_.empty()) return false;
+  DeferredPointer pointer{action.m, wheel_delta};
+  auto* last = std::get_if<DeferredPointer>(&paste_queue_.back());
+  if (last && !last->mouse.relative && !pointer.mouse.relative &&
+      last->mouse.flag == MouseFlag::move && pointer.mouse.flag == MouseFlag::move) {
+    *last = pointer;
+  } else {
+    QueueAfterPaste(pointer);
+  }
+  return true;
+}
+
+void KeyboardController::ReplayPointer(const DeferredPointer& pointer) {
+  RemoteAction action{};
+  action.type = ControlType::mouse;
+  action.m = pointer.mouse;
+  owner_.SendRemoteInput(action, pointer.wheel_delta);
+}
+
+void KeyboardController::QueueAfterPaste(DeferredInput event) {
+  paste_queue_.push_back(std::move(event));
+  if (paste_queue_.size() > 512) {
+    owner_.clipboard_.ReportPasteFailure("input queue full");
+    ForceReleasePressedKeys();
+    return;
+  }
+  FlushPendingPaste();
+}
+
+void KeyboardController::FlushPendingPaste() {
+  if (paste_queue_.empty()) return;
+  const auto sample = owner_.clipboard_.PreparePaste(!paste_receipt_);
+  if (!paste_receipt_) paste_receipt_ = sample.receipt;
+  // A pending read or transport retry can precede the write receipt.
+  if (!paste_sequence_) paste_sequence_ = sample.copy_sequence;
+  using State = ClipboardTextChannels::WriteState;
+  const bool superseded = sample.generation != paste_generation_ ||
+                          (sample.copy_sequence && sample.copy_sequence != paste_sequence_) ||
+                          (!sample.reading && sample.receipt != paste_receipt_);
+  auto state = paste_receipt_ ? paste_receipt_->state.load() : State::Applied;
+  if (!superseded && (sample.reading || state == State::Pending)) {
+    // Allow the Windows write retry window plus a round trip. Large copies
+    // can still be in transit on a slow connection when the user pastes.
+    const auto wait = sample.bytes > kMaxClipboardBytes
+        ? std::chrono::seconds(5)
+        : ClipboardTextChannels::kWriteTimeout + std::chrono::milliseconds(500);
+    if (std::chrono::steady_clock::now() - paste_started_ < wait) return;
+    // Do not restart the full wait on every key repeat or subsequent paste.
+    // A late ACK for this exact copy can still enable a future paste.
+    if (state == State::Pending &&
+        paste_receipt_->state.compare_exchange_strong(state, State::TimedOut))
+      state = State::TimedOut;
+  }
+
+  // Heartbeats describe only forwarded keys. On failure suppress the V/Insert
+  // press and repeats until release, then deliver subsequent typing in order.
+  auto queued = std::exchange(paste_queue_, {});
+  const auto paste_key = std::get<KeyboardInput>(queued.front());
+  paste_receipt_.reset();
+  if (sample.send_failed || sample.reading || superseded || state != State::Applied) {
+    suppressed_paste_key_ = paste_key.key_code;
+    if (!sample.send_failed && !superseded) {
+      if (sample.reading) {
+        owner_.clipboard_.ReportPasteFailure("local read or send timed out", paste_sequence_);
+      } else {
+        owner_.clipboard_.ReportPasteFailure(
+            state == State::Rejected ? "write rejected" : "acknowledgment timed out");
+      }
+    }
+  } else {
+    ForwardKey(paste_key);
+  }
+  queued.pop_front();
+  for (const auto& event : queued) {
+    if (const auto* key = std::get_if<KeyboardInput>(&event)) {
+      SendKeyCommand(key->key_code, key->is_down, key->scan_code, key->extended);
+    } else {
+      ReplayPointer(std::get<DeferredPointer>(event));
+    }
+  }
+}
+
+void KeyboardController::ForwardKey(KeyboardInput input) {
+  auto [key_code, is_down, scan_code, extended] = input;
   if (scan_code == 0) {
     PopulateWindowsKeyMetadataFromVk(key_code, &scan_code, &extended);
   }
@@ -209,7 +354,6 @@ int KeyboardController::SendKeyCommand(int key_code, bool is_down,
 
   TrackPressedKey(key_code, is_down, scan_code, extended);
   if (key_code == 0x1B && is_down) escape_pressed_ = true;
-  return 0;
 }
 
 bool KeyboardController::InjectRemoteKey(int key_code, bool is_down,

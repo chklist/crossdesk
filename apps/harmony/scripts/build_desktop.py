@@ -54,7 +54,7 @@ def write_about_resources(output, version):
 
     revision = git(ROOT, 'rev-parse', 'HEAD')
     mini = git(ROOT / 'deps/submodules/minirtc', 'rev-parse', 'HEAD')
-    repository = 'https://github.com/kunkundi/crossdesk'
+    repository = 'https://github.com/chklist/crossdesk'
     source = repository + (f'/tree/{revision}' if revision else '')
     gpl = {'title': 'GNU GPL v3', 'text': (ROOT / 'LICENSE').read_text()}
     components = [
@@ -62,7 +62,7 @@ def write_about_resources(output, version):
          'license': 'GPL-3.0-only', 'sourceURL': source, 'documents': [gpl]},
         {'id': 'minirtc', 'name': 'MiniRTC', 'version': mini[:12],
          'license': 'LGPL-3.0-only',
-         'sourceURL': 'https://github.com/kunkundi/minirtc' + (f'/tree/{mini}' if mini else ''),
+         'sourceURL': 'https://github.com/chklist/minirtc' + (f'/tree/{mini}' if mini else ''),
          'documents': [{'title': 'GNU LGPL v3',
                         'text': (ROOT / 'deps/submodules/minirtc/LICENSE').read_text()}, gpl]},
         {'id': 'slint', 'name': 'Slint', 'version': '1.17.1', 'license': 'GPL-3.0-only',

@@ -141,6 +141,17 @@ async function verifyClipboardQueue() {
   clipboardText = 'second'; host.clipboardChanged(); releaseRace();
   assert.equal((await racingRead).text, 'first');
   assert.equal((await query(13)).text, 'second');
+  // A native change can precede the ArkTS update callback. Zero is not a
+  // usable cache key even when returned for consecutive reads.
+  let sequence = 40;
+  board.getChangeCount = () => sequence;
+  assert.equal((await query(16)).text, 'second');
+  ++sequence; clipboardText = 'native change';
+  assert.equal((await query(17)).text, clipboardText);
+  sequence = 0; clipboardText = 'no sequence';
+  assert.equal((await query(18)).text, clipboardText);
+  clipboardText = 'newer copy';
+  assert.equal((await query(19)).text, clipboardText);
   // Revocation during getData must not expose or cache the result.
   readWait = new Promise(resolve => { releaseRace = resolve; });
   host.clipboardChanged(); const revokedRead = query(14);

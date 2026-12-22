@@ -217,6 +217,9 @@ int ConfigCenter::Load(LoadMode mode) {
     privacy_mode = PrivacyScreenMode::black;
   privacy_screen_mode_.store(privacy_mode);
   mute_local_audio_.store(ini_->GetBoolValue(section_, "mute_local_audio", false));
+#ifdef _WIN32
+  capture_all_audio_outputs_.store(ini_->GetBoolValue(section_, "capture_all_audio_outputs", false));
+#endif
   lock_on_disconnect_.store(
       ini_->GetBoolValue(section_, "lock_on_disconnect", false));
   trusted_devices_only_.store(
@@ -356,6 +359,9 @@ int ConfigCenter::Save() {
   ini_->SetBoolValue(section_, "privacy_black_screen", privacy_mode == PrivacyScreenMode::black);
   ini_->SetBoolValue(section_, "privacy_display_off", privacy_mode == PrivacyScreenMode::display_off);
   ini_->SetBoolValue(section_, "mute_local_audio", mute_local_audio_.load());
+#ifdef _WIN32
+  ini_->SetBoolValue(section_, "capture_all_audio_outputs", capture_all_audio_outputs_.load());
+#endif
   ini_->SetBoolValue(section_, "lock_on_disconnect", lock_on_disconnect_.load());
   ini_->SetBoolValue(section_, "trusted_devices_only", trusted_devices_only_.load());
   ini_->SetBoolValue(section_, "save_remote_previews",
@@ -630,6 +636,15 @@ int ConfigCenter::SetMuteLocalAudio(bool enabled) {
   mute_local_audio_.store(enabled);
   return 0;
 }
+
+#ifdef _WIN32
+int ConfigCenter::SetCaptureAllAudioOutputs(bool enabled) {
+  if (capture_all_audio_outputs_.load() == enabled) return 0;
+  if (StoreValues({{"capture_all_audio_outputs", enabled ? "true" : "false"}}) != 0) return -1;
+  capture_all_audio_outputs_.store(enabled);
+  return 0;
+}
+#endif
 
 int ConfigCenter::SetLockOnDisconnect(bool enabled) {
   if (StoreValues({{"lock_on_disconnect", enabled ? "true" : "false"}}) != 0)

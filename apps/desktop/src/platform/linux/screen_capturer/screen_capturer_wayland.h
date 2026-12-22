@@ -11,6 +11,7 @@ struct DBusConnection;
 struct pw_context;
 struct pw_core;
 struct pw_buffer;
+struct spa_meta;
 struct spa_source;
 struct pw_stream;
 struct pw_thread_loop;
@@ -18,6 +19,7 @@ struct pw_thread_loop;
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -29,13 +31,14 @@ struct pw_thread_loop;
 namespace crossdesk {
 
 class LinuxCursorThemeMatcher;
+class WaylandPortalClosedWatch;
 
 class ScreenCapturerWayland : public ScreenCapturer {
  public:
   enum class PipeWireConnectMode { kTargetObject, kNodeId, kAny };
 
  public:
-  ScreenCapturerWayland();
+  explicit ScreenCapturerWayland(std::function<void()> on_share_ended = {});
   ~ScreenCapturerWayland();
 
  public:
@@ -44,6 +47,9 @@ class ScreenCapturerWayland : public ScreenCapturer {
   int Destroy() override;
   int Start(bool show_cursor) override;
   int Stop() override;
+  void SetVideoWanted(bool wanted) { video_wanted_ = wanted; }
+  void RequestRefreshFrame() { refresh_burst_remaining_ = 6; }
+  bool WorkerExited() const { return worker_exited_.load(); }
 
   int Pause(int monitor_index) override;
   int Resume(int monitor_index) override;
@@ -52,13 +58,6 @@ class ScreenCapturerWayland : public ScreenCapturer {
   int ResetToInitialMonitor() override;
 
   std::vector<DisplayInfo> GetDisplayInfoList() override;
-  bool IsRunning() const { return running_.load(std::memory_order_acquire); }
-  void SetVideoWanted(bool wanted) {
-    video_wanted_.store(wanted, std::memory_order_release);
-  }
-  void RequestRefreshFrame() {
-    refresh_burst_remaining_.store(6, std::memory_order_release);
-  }
 
  private:
   bool CheckPortalAvailability() const;
@@ -73,12 +72,16 @@ class ScreenCapturerWayland : public ScreenCapturer {
   bool SetupPipeWireStream(bool relaxed_connect, PipeWireConnectMode mode);
 
   void Run();
+  void RunPipeWire(WaylandPortalClosedWatch& closed);
   void CleanupPipeWire();
   void CleanupDbus();
   void ClosePortalSession();
   void HandlePipeWireBuffer();
+  void HandleCursorMetadata(const spa_meta& metadata);
   void DeliverPendingFrame();
-  void EmitCachedFrame();
+  void OnDeliveryTimer();
+  void ScheduleIdleRefresh();
+  void SendCurrentFrame();
   void UpdateDisplayGeometry(int width, int height);
 
  private:
@@ -86,19 +89,22 @@ class ScreenCapturerWayland : public ScreenCapturer {
   static constexpr int kFallbackHeight = 1080;
 
   std::thread thread_;
+  std::function<void()> on_share_ended_;
   std::atomic<bool> running_{false};
+  std::atomic<bool> worker_exited_{false};
   std::atomic<bool> paused_{false};
+  std::atomic<bool> video_wanted_{true};
+  std::atomic<int> refresh_burst_remaining_{0};
   std::atomic<int> monitor_index_{0};
   std::atomic<bool> pipewire_format_ready_{false};
   std::atomic<int64_t> pipewire_stream_start_ms_{0};
-  std::atomic<int64_t> pipewire_last_frame_ms_{0};
-  std::atomic<int64_t> last_delivered_ms_{0};
-  std::atomic<bool> video_wanted_{true};
-  std::atomic<int> refresh_burst_remaining_{0};
+  std::atomic<bool> pipewire_has_frame_{false};
+  std::atomic<bool> pipewire_failed_{false};
   int initial_monitor_index_ = 0;
   std::atomic<bool> show_cursor_{true};
   std::atomic<int> fps_{60};
   cb_desktop_data callback_ = nullptr;
+  std::mutex display_info_mutex_;
   std::vector<DisplayInfo> display_info_list_;
 
   DBusConnection* dbus_connection_ = nullptr;
@@ -116,6 +122,7 @@ class ScreenCapturerWayland : public ScreenCapturer {
   // including the final update before a compositor stops producing buffers.
   spa_source* delivery_timer_ = nullptr;
   pw_buffer* pending_frame_ = nullptr;
+  bool stream_is_streaming_ = false;  // PipeWire loop only.
   std::chrono::steady_clock::time_point next_delivery_{};
   bool pipewire_initialized_ = false;
   bool pipewire_thread_loop_started_ = false;
@@ -125,22 +132,16 @@ class ScreenCapturerWayland : public ScreenCapturer {
   bool cursor_metadata_enabled_ = false;
   bool cursor_metadata_seen_ = false;
   uint32_t cursor_metadata_missing_buffers_ = 0;
-  bool portal_has_logical_size_ = false;
+  uint32_t cursor_id_ = 0;
   uint32_t spa_video_format_ = 0;
   int frame_width_ = 0;
   int frame_height_ = 0;
   int frame_stride_ = 0;
-  int portal_stream_width_ = 0;
-  int portal_stream_height_ = 0;
   int logical_width_ = 0;
   int logical_height_ = 0;
   std::unique_ptr<LinuxCursorThemeMatcher> cursor_theme_matcher_;
 
   std::vector<uint8_t> nv12_;
-  std::mutex last_frame_mutex_;
-  std::vector<uint8_t> last_nv12_;
-  int last_nv12_width_ = 0;
-  int last_nv12_height_ = 0;
 };
 
 }  // namespace crossdesk

@@ -29,14 +29,20 @@ class Clipboard {
   // An empty string means there is no text. A failed snapshot can be retried.
   static std::optional<std::string> TryGetText();
   enum class TextWriteResult { Written, Busy, Superseded, Failed };
-  // On retry, replace the clipboard only if no newer copy has taken its place.
+  // Check the expected sequence under the clipboard lock on every attempt.
+  // If requested, return the sequence produced by this write.
   static TextWriteResult TrySetText(const std::string& text,
-                                    std::optional<uint64_t> expected_change);
+                                    std::optional<uint64_t> expected_change,
+                                    uint64_t* written_sequence = nullptr);
 #endif
 
   static bool SetText(const std::string& text);
 
   static bool HasText();
+
+  // Metadata only. May be sampled by a transport callback after UI initialization.
+  // Zero indicates that a native change counter is unavailable.
+  static uint64_t ChangeCount();
 
   // Main/UI thread only. File paths are UTF-8; a nonempty list takes precedence
   // over a file manager's accompanying text representation. No move/delete.
@@ -48,7 +54,6 @@ class Clipboard {
   static std::optional<std::vector<std::string>> GetFiles();
 #endif
   static bool SetFiles(const std::vector<std::string>& paths);
-  static uint64_t ChangeCount();
   // Publish metadata only. File contents are requested by an actual OS paste.
   // Keep enumerators distinct from X11 macros, including None and Success.
   enum class FileOfferError { NoError, UnavailableRuntime, MountFailed, PublishFailed };

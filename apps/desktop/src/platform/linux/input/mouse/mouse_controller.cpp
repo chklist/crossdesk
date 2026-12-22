@@ -27,12 +27,13 @@ PlatformMouseController::~PlatformMouseController() { Destroy(); }
 int PlatformMouseController::Init(std::vector<DisplayInfo> display_info_list) {
   display_info_list_ = display_info_list;
 
-  if (IsWaylandSession()) {
+  if (require_shared_wayland_session_ || IsWaylandSession()) {
     if (InitWaylandPortal()) {
       use_wayland_portal_ = true;
       LOG_INFO("Mouse controller initialized with Wayland portal backend");
       return 0;
     }
+    if (require_shared_wayland_session_) return 1;
     LOG_WARN(
         "Wayland mouse control init failed, falling back to X11/XTest backend");
   }
@@ -72,8 +73,6 @@ void PlatformMouseController::UpdateDisplayInfoList(
   if (last_display_index_ < 0 ||
       last_display_index_ >= static_cast<int>(display_info_list_.size())) {
     last_display_index_ = -1;
-    last_norm_x_ = -1.0;
-    last_norm_y_ = -1.0;
   }
 }
 

@@ -96,6 +96,10 @@ bool ReadExactFile(const std::filesystem::path& path, void* data, size_t size) {
     close(fd);
     CacheReadError(path, EINVAL);
   }
+  if (info.st_size != static_cast<off_t>(size)) {
+    close(fd);
+    return false;
+  }
   size_t received = 0;
   while (received < size) {
     const auto count =
@@ -117,7 +121,8 @@ bool ReadExactFile(const std::filesystem::path& path, void* data, size_t size) {
   std::ifstream input(path, std::ios::binary);
   if (!input) return false;
   input.read(reinterpret_cast<char*>(data), static_cast<std::streamsize>(size));
-  return input.gcount() == static_cast<std::streamsize>(size);
+  return input.gcount() == static_cast<std::streamsize>(size) &&
+         input.peek() == std::char_traits<char>::eof() && !input.bad();
 }
 #endif
 
@@ -254,10 +259,14 @@ bool SettingsManager::LoadHistoryCipherLocked() {
   std::array<unsigned char, kHistoryCipherSize> raw{};
   const auto cipher_path = root / kHistoryCipherFile;
   if (ReadExactFile(cipher_path, raw.data(), raw.size())) {
+    if (!NonZeroKey(raw.data(), sizeof(owner_.aes128_key_))) return false;
     std::memcpy(owner_.aes128_key_, raw.data(), 16);
     std::memcpy(owner_.aes128_iv_, raw.data() + 16, 16);
     return true;
   }
+
+  // A short or inaccessible key must never be replaced by a new one.
+  if (std::filesystem::exists(cipher_path)) return false;
 
   // Migrate AES key/IV from legacy secure_cache*.enc if present so previously
   // remembered LAN passwords and thumbnails remain decryptable.
@@ -267,24 +276,27 @@ bool SettingsManager::LoadHistoryCipherLocked() {
       NonZeroKey(v3.base.key, sizeof(v3.base.key))) {
     std::memcpy(owner_.aes128_key_, v3.base.key, sizeof(owner_.aes128_key_));
     std::memcpy(owner_.aes128_iv_, v3.base.iv, sizeof(owner_.aes128_iv_));
-    SaveHistoryCipherLocked();
-    return true;
+    return SaveHistoryCipherLocked();
   }
   credential_cache::CacheV2 v2{};
   if (ReadExactFile(root / "secure_cache_v2.enc", &v2, sizeof(v2)) &&
       NonZeroKey(v2.key, sizeof(v2.key))) {
     std::memcpy(owner_.aes128_key_, v2.key, sizeof(owner_.aes128_key_));
     std::memcpy(owner_.aes128_iv_, v2.iv, sizeof(owner_.aes128_iv_));
-    SaveHistoryCipherLocked();
-    return true;
+    return SaveHistoryCipherLocked();
   }
   credential_cache::CacheV1 v1{};
   if (ReadExactFile(root / "secure_cache.enc", &v1, sizeof(v1)) &&
       NonZeroKey(v1.key, sizeof(v1.key))) {
     std::memcpy(owner_.aes128_key_, v1.key, sizeof(owner_.aes128_key_));
     std::memcpy(owner_.aes128_iv_, v1.iv, sizeof(owner_.aes128_iv_));
-    SaveHistoryCipherLocked();
-    return true;
+    return SaveHistoryCipherLocked();
+  }
+
+  // Keep damaged legacy caches recoverable instead of masking them with a
+  // new cipher. Valid legacy versions have already been tried above.
+  for (const auto* name : {"secure_cache_v3.enc", "secure_cache_v2.enc", "secure_cache.enc"}) {
+    if (std::filesystem::exists(root / name)) return false;
   }
 
   if (RAND_bytes(owner_.aes128_key_, sizeof(owner_.aes128_key_)) != 1 ||
@@ -313,13 +325,14 @@ int SettingsManager::Load() {
   std::lock_guard<std::mutex> lock(cache_mutex_);
 
 #if (defined(__linux__) || defined(__APPLE__)) && !defined(__OHOS__)
-  RestrictCachePermissions(owner_.cache_path_, true);
-  RestrictCachePermissions(
-      std::filesystem::path(owner_.cache_path_) / kHistoryCipherFile);
+  if (!RestrictCachePermissions(owner_.cache_path_, true) ||
+      !RestrictCachePermissions(std::filesystem::path(owner_.cache_path_) / kHistoryCipherFile))
+    return -1;
 #endif
 
   if (!LoadHistoryCipherLocked()) {
-    LOG_WARN("History cipher unavailable; remembered LAN credentials may fail");
+    LOG_ERROR("Cannot load or persist the history cipher in '{}'", owner_.cache_path_);
+    return -1;
   }
 
   owner_.language_button_value_ =
@@ -350,34 +363,39 @@ int SettingsManager::Load() {
 }
 
 bool SettingsManager::ImportServerHistory(const std::filesystem::path& source_dir) {
-  if (!std::filesystem::is_directory(source_dir)) return true;
+  if (!std::filesystem::exists(source_dir)) return true;
+  if (!std::filesystem::is_directory(source_dir)) return false;
   const std::filesystem::path root(owner_.cache_path_);
-  Thumbnail destination((root / "thumbnails").string(), owner_.aes128_key_,
-                        owner_.aes128_iv_);
-  Thumbnail source((source_dir / "thumbnails").string(), owner_.aes128_key_,
-                   owner_.aes128_iv_);
-  std::vector<std::pair<std::string, Thumbnail::RecentConnection>> records;
-  if (source.LoadThumbnail(records) == 0) {
+  if (std::filesystem::exists(source_dir / "thumbnails")) {
+    Thumbnail source((source_dir / "thumbnails").string(), owner_.aes128_key_,
+                     owner_.aes128_iv_);
+    Thumbnail destination((root / "thumbnails").string(), owner_.aes128_key_,
+                          owner_.aes128_iv_);
+    std::vector<std::pair<std::string, Thumbnail::RecentConnection>> records;
+    if (!source.Available() || !destination.Available() ||
+        source.LoadThumbnail(records) != 0) return false;
     for (const auto& [_, record] : records) {
       const auto src_json =
           source_dir / "thumbnails" / (record.remote_id + ".json");
-      if (!std::filesystem::exists(src_json)) continue;
-      destination.ImportRecord(record, std::filesystem::last_write_time(src_json));
+      if (!std::filesystem::is_regular_file(src_json) ||
+          !destination.ImportRecord(record, std::filesystem::last_write_time(src_json)))
+        return false;
       const auto src_png = source_dir / "thumbnails" / (record.remote_id + ".png");
       const auto dst_png = root / "thumbnails" / (record.remote_id + ".png");
       if (std::filesystem::exists(src_png) && !std::filesystem::exists(dst_png)) {
-        std::error_code ec;
-        std::filesystem::copy_file(src_png, dst_png, ec);
+        if (!std::filesystem::copy_file(src_png, dst_png)) return false;
       }
     }
   }
 
   Aliases source_aliases, aliases;
-  if (ReadAliases(source_dir / "recent_connection_aliases.json", source_aliases) == 0 &&
-      ReadAliases(root / "recent_connection_aliases.json", aliases) == 0 &&
-      !source_aliases.empty()) {
+  if (ReadAliases(source_dir / "recent_connection_aliases.json", source_aliases) != 0)
+    return false;
+  if (!source_aliases.empty()) {
+    const auto target = root / "recent_connection_aliases.json";
+    if (ReadAliases(target, aliases) != 0) return false;
     aliases.merge(source_aliases);
-    WriteAliases(root / "recent_connection_aliases.json", aliases);
+    if (WriteAliases(target, aliases) != 0) return false;
   }
 
   const auto src_wall = source_dir / "deskhub.json";
@@ -396,7 +414,9 @@ bool SettingsManager::ImportServerHistory(const std::filesystem::path& source_di
           for (const auto& g : groups) dest_ws.Add(id, g);
         }
       }
-      dest_ws.Save(dst_wall);
+      if (!dest_ws.Save(dst_wall)) return false;
+    } else {
+      return false;
     }
   }
   return true;
@@ -405,21 +425,29 @@ bool SettingsManager::ImportServerHistory(const std::filesystem::path& source_di
 bool SettingsManager::UpgradeHistory() try {
   const std::filesystem::path root(owner_.cache_path_);
   const auto servers_dir = root / "recent_servers";
-  if (!std::filesystem::is_directory(servers_dir)) return true;
+  if (!std::filesystem::exists(servers_dir)) return true;
+  if (!std::filesystem::is_directory(servers_dir)) return false;
   const auto marker = root / "lan_history_migrated.json";
-  if (std::filesystem::exists(marker)) return true;
+  if (std::filesystem::exists(marker)) {
+    std::ifstream file(marker);
+    if (!file) return false;
+    const auto state = nlohmann::json::parse(file, nullptr, false);
+    if (state.is_object() && state.contains("complete") && state["complete"] == true)
+      return true;
+  }
 
   const auto default_server_dir =
       servers_dir / Thumbnail::Digest("api.crossdesk.cn:9099");
-  ImportServerHistory(default_server_dir);
+  if (!ImportServerHistory(default_server_dir)) return false;
   for (const auto& entry : std::filesystem::directory_iterator(servers_dir)) {
     if (!entry.is_directory() || entry.path() == default_server_dir) continue;
-    ImportServerHistory(entry.path());
+    if (!ImportServerHistory(entry.path())) return false;
   }
-  gallery::WriteAtomically(marker, R"({"complete":true})");
-  return true;
-} catch (const std::exception& error) {
-  LOG_WARN("Could not migrate legacy server history: {}", error.what());
+  return gallery::WriteAtomically(marker, R"({"complete":true})");
+} catch (const std::filesystem::filesystem_error& error) {
+  LOG_WARN("Could not migrate legacy server history: {}", error.code().message());
+  return false;
+} catch (const std::exception&) {
   return false;
 }
 
